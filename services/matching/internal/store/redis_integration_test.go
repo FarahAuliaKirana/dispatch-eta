@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -86,13 +87,13 @@ func TestClaimIsExclusive(t *testing.T) {
 	const racers = 32
 	wins := make(chan bool, racers)
 	for i := 0; i < racers; i++ {
-		go func() {
-			ok, err := s.Claim(ctx, "d1")
+		go func(i int) {
+			ok, err := s.Claim(ctx, Ride{ID: "r" + strconv.Itoa(i), DriverID: "d1", CreatedAt: time.Now()})
 			if err != nil {
 				t.Error(err)
 			}
 			wins <- ok
-		}()
+		}(i)
 	}
 	n := 0
 	for i := 0; i < racers; i++ {
@@ -102,6 +103,47 @@ func TestClaimIsExclusive(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("driver claimed %d times, want exactly 1", n)
+	}
+}
+
+func TestRideLifecycle(t *testing.T) {
+	s := testRedis(t)
+	ctx := context.Background()
+	must(t, s.UpsertLocation(ctx, "d1", timesSquare, true))
+	created := time.UnixMilli(1_700_000_000_000)
+	ok, err := s.Claim(ctx, Ride{ID: "r1", DriverID: "d1", RiderID: "u1", CreatedAt: created,
+		ETASeconds: 240, ETAP90Seconds: 330, ETASource: "model", ModelVersion: "abc", Pickup: timesSquare})
+	must(t, err)
+	if !ok {
+		t.Fatal("claim failed")
+	}
+	if n, _ := s.rdb.Exists(ctx, driverRideKey("d1")).Result(); n != 1 {
+		t.Fatal("driver should be marked busy")
+	}
+
+	ride, first, err := s.MarkArrived(ctx, "r1", created.Add(250*time.Second))
+	must(t, err)
+	if !first || ride.Status != "arrived" || ride.ArrivedAt.Sub(ride.CreatedAt) != 250*time.Second ||
+		ride.ETASeconds != 240 || ride.ETAP90Seconds != 330 || ride.Pickup != timesSquare {
+		t.Fatalf("unexpected ride after arrival: %+v first=%v", ride, first)
+	}
+	if _, first, _ = s.MarkArrived(ctx, "r1", created.Add(999*time.Second)); first {
+		t.Fatal("second arrival must not overwrite the first")
+	}
+
+	dropoff := geo.Point{Lat: 40.7359, Lon: -73.9911}
+	must(t, s.Complete(ctx, "r1", dropoff))
+	must(t, s.Complete(ctx, "r1", dropoff)) // idempotent
+	if n, _ := s.rdb.Exists(ctx, driverRideKey("d1")).Result(); n != 0 {
+		t.Fatal("driver should be free after completion")
+	}
+	got, err := s.Nearby(ctx, dropoff, 1, 8, time.Minute)
+	must(t, err)
+	if len(got) != 1 || got[0].DriverID != "d1" {
+		t.Fatalf("driver should be available at the drop-off, got %+v", got)
+	}
+	if _, _, err := s.MarkArrived(ctx, "nope", time.Now()); err != ErrRideNotFound {
+		t.Fatalf("want ErrRideNotFound, got %v", err)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"dispatch-eta/matching/internal/geo"
 	"dispatch-eta/matching/internal/matching"
 	"dispatch-eta/matching/internal/metrics"
+	"dispatch-eta/matching/internal/store"
 )
 
 // LocationStore ingests driver pings.
@@ -23,9 +24,11 @@ type LocationStore interface {
 	Ping(ctx context.Context) error
 }
 
-// Matcher assigns rides.
+// Matcher assigns rides and tracks them until the driver is free again.
 type Matcher interface {
-	Request(ctx context.Context, pickup geo.Point) (*matching.Match, error)
+	Request(ctx context.Context, riderID string, pickup geo.Point) (*matching.Match, error)
+	Arrived(ctx context.Context, rideID string) (*matching.Outcome, error)
+	Complete(ctx context.Context, rideID string, dropoff geo.Point) error
 }
 
 type Server struct {
@@ -46,6 +49,8 @@ func (s *Server) Handler() http.Handler {
 	}
 	route("POST /v1/drivers/{id}/location", s.postLocation)
 	route("POST /v1/rides", s.postRide)
+	route("POST /v1/rides/{id}/arrived", s.postArrived)
+	route("POST /v1/rides/{id}/complete", s.postComplete)
 	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
 	route("GET /readyz", s.readyz)
 	mux.Handle("GET /metrics", promhttp.Handler())
@@ -95,7 +100,7 @@ func (s *Server) postRide(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "body must be {rider_id, pickup: {lat, lon}}")
 		return
 	}
-	m, err := s.matcher.Request(r.Context(), *b.Pickup)
+	m, err := s.matcher.Request(r.Context(), b.RiderID, *b.Pickup)
 	switch {
 	case errors.Is(err, matching.ErrNoDriver):
 		writeErr(w, http.StatusNotFound, "no_driver_available")
@@ -106,6 +111,41 @@ func (s *Server) postRide(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("ride_matched", "ride_id", m.RideID, "rider_id", b.RiderID, "driver_id", m.DriverID,
 			"eta_s", m.ETASeconds, "eta_source", m.ETASource)
 		writeJSON(w, http.StatusCreated, m)
+	}
+}
+
+func (s *Server) postArrived(w http.ResponseWriter, r *http.Request) {
+	o, err := s.matcher.Arrived(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, store.ErrRideNotFound):
+		writeErr(w, http.StatusNotFound, "ride_not_found")
+	case err != nil:
+		s.log.Error("arrived_failed", "ride_id", r.PathValue("id"), "error", err.Error())
+		writeErr(w, http.StatusServiceUnavailable, "store unavailable")
+	default:
+		writeJSON(w, http.StatusOK, o)
+	}
+}
+
+func (s *Server) postComplete(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Lat *float64 `json:"lat"`
+		Lon *float64 `json:"lon"`
+	}
+	if err := decode(r, &b); err != nil || b.Lat == nil || b.Lon == nil || !(geo.Point{Lat: *b.Lat, Lon: *b.Lon}).Valid() {
+		writeErr(w, http.StatusBadRequest, "body must be the drop-off {lat, lon}")
+		return
+	}
+	p := geo.Point{Lat: *b.Lat, Lon: *b.Lon}
+	err := s.matcher.Complete(r.Context(), r.PathValue("id"), p)
+	switch {
+	case errors.Is(err, store.ErrRideNotFound):
+		writeErr(w, http.StatusNotFound, "ride_not_found")
+	case err != nil:
+		s.log.Error("complete_failed", "ride_id", r.PathValue("id"), "error", err.Error())
+		writeErr(w, http.StatusServiceUnavailable, "store unavailable")
+	default:
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 

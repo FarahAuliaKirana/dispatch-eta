@@ -40,6 +40,24 @@ var (
 		Help: "Driver location pings ingested.",
 	})
 
+	// Online evaluation: filled when a driver reports arrival at the pickup.
+	ETAAbsError = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "matching_eta_abs_error_seconds",
+		Help:    "|actual - predicted| pickup time, by ETA source.",
+		Buckets: []float64{10, 30, 60, 90, 120, 180, 240, 300, 450, 600, 900},
+	}, []string{"source"})
+
+	ETASignedError = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "matching_eta_signed_error_seconds",
+		Help:    "actual - predicted pickup time (positive = driver later than promised), by ETA source.",
+		Buckets: []float64{-600, -300, -180, -120, -60, -30, 0, 30, 60, 120, 180, 300, 600},
+	}, []string{"source"})
+
+	ETAP90Covered = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "matching_eta_p90_covered_total",
+		Help: "Arrivals by whether the driver arrived within the promised p90.",
+	}, []string{"covered"})
+
 	BreakerOpen = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "matching_eta_circuit_open",
 		Help: "1 while the ETA circuit breaker is open.",

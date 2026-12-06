@@ -42,7 +42,7 @@ func okHandler(calls *atomic.Int32) http.HandlerFunc {
 		resp := map[string]any{"model_version": "test", "pickup_zone": 161}
 		etas := []map[string]any{}
 		for i, c := range req.Candidates {
-			etas = append(etas, map[string]any{"id": c.ID, "eta_seconds": 100 + i, "distance_km": 1, "origin_zone": 1})
+			etas = append(etas, map[string]any{"id": c.ID, "eta_seconds": 100 + i, "eta_p90_seconds": 150 + i, "distance_km": 1})
 		}
 		resp["etas"] = etas
 		_ = json.NewEncoder(w).Encode(resp)
@@ -56,7 +56,7 @@ func TestEstimateUsesModelWhenHealthy(t *testing.T) {
 	if res.Source != "model" || res.FallbackReason != "" {
 		t.Fatalf("want model result, got %+v", res)
 	}
-	if res.Seconds[0] != 100 || res.Seconds[1] != 101 || res.ModelVersion != "test" {
+	if res.Seconds[0] != 100 || res.Seconds[1] != 101 || res.ModelVersion != "test" || res.P90Seconds[1] != 151 {
 		t.Fatalf("unexpected seconds %+v", res)
 	}
 }
@@ -186,5 +186,24 @@ func TestCallerDeadlineIsRespected(t *testing.T) {
 	res := NewEstimator(NewClient(srv.URL), c, quietLog).Estimate(ctx, pickup, origins)
 	if res.FallbackReason != "timeout" || time.Since(start) > 200*time.Millisecond {
 		t.Fatalf("parent deadline should win: %+v after %v", res, time.Since(start))
+	}
+}
+
+func TestFallbackUsesSpeedForLocalHour(t *testing.T) {
+	srv := etaServer(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) })
+	c := cfg()
+	c.FallbackSpeedByHour = make([]float64, 24)
+	for h := range c.FallbackSpeedByHour {
+		c.FallbackSpeedByHour[h] = 20
+	}
+	c.FallbackSpeedByHour[18] = 10 // evening peak, NYC time
+	est := NewEstimator(NewClient(srv.URL), c, quietLog)
+	// 23:30 UTC on 12 Mar 2024 is 19:30 EDT; 22:30 UTC is 18:30 EDT
+	est.now = func() time.Time { return time.Date(2024, 3, 12, 22, 30, 0, 0, time.UTC) }
+	peak := est.Estimate(context.Background(), pickup, origins).Seconds[1]
+	est.now = func() time.Time { return time.Date(2024, 3, 12, 23, 30, 0, 0, time.UTC) }
+	later := est.Estimate(context.Background(), pickup, origins).Seconds[1]
+	if peak <= later*1.9 {
+		t.Fatalf("18:00 NYC should use 10 km/h (twice the time of 20 km/h): peak=%v later=%v", peak, later)
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"dispatch-eta/matching/internal/geo"
 	"dispatch-eta/matching/internal/matching"
+	"dispatch-eta/matching/internal/store"
 )
 
 type fakeLocations struct {
@@ -32,7 +33,23 @@ type fakeMatcher struct {
 	err error
 }
 
-func (f fakeMatcher) Request(context.Context, geo.Point) (*matching.Match, error) { return f.m, f.err }
+func (f fakeMatcher) Request(context.Context, string, geo.Point) (*matching.Match, error) {
+	return f.m, f.err
+}
+
+func (f fakeMatcher) Arrived(_ context.Context, id string) (*matching.Outcome, error) {
+	if id == "missing" {
+		return nil, store.ErrRideNotFound
+	}
+	return &matching.Outcome{RideID: id, PredictedS: 200, ActualS: 230, ErrorS: 30}, f.err
+}
+
+func (f fakeMatcher) Complete(_ context.Context, id string, _ geo.Point) error {
+	if id == "missing" {
+		return store.ErrRideNotFound
+	}
+	return f.err
+}
 
 func do(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -111,5 +128,26 @@ func TestMetricsEndpoint(t *testing.T) {
 	rec := do(t, h, "GET", "/metrics", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "matching_http_request_duration_seconds") {
 		t.Fatalf("metrics missing: %d", rec.Code)
+	}
+}
+
+func TestRideLifecycleEndpoints(t *testing.T) {
+	h := New(&fakeLocations{}, fakeMatcher{}, quiet).Handler()
+	tests := []struct {
+		name, path, body string
+		code             int
+	}{
+		{"arrived", "/v1/rides/r1/arrived", "", 200},
+		{"arrived unknown ride", "/v1/rides/missing/arrived", "", 404},
+		{"complete", "/v1/rides/r1/complete", `{"lat":40.7,"lon":-73.9}`, 204},
+		{"complete unknown ride", "/v1/rides/missing/complete", `{"lat":40.7,"lon":-73.9}`, 404},
+		{"complete without drop-off", "/v1/rides/r1/complete", `{}`, 400},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if rec := do(t, h, "POST", tc.path, tc.body); rec.Code != tc.code {
+				t.Fatalf("got %d want %d: %s", rec.Code, tc.code, rec.Body)
+			}
+		})
 	}
 }

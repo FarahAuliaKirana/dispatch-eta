@@ -49,6 +49,27 @@ flowchart LR
    removed the member, so two riders can never get the same driver. A rider
    who loses that race takes the next driver in the ranking.
 
+**Ride lifecycle and online evaluation**
+
+Claiming a driver also writes the ride, in the same Lua script as the
+`ZREM`: who was assigned, the predicted ETA (and p90 when the model gave
+one), its source and the model version. Two more calls close the loop:
+
+| Call | Effect |
+|---|---|
+| `POST /v1/rides/{id}/arrived` | stamps the real pickup time and returns `predicted_s`, `actual_s`, `error_s`; feeds `matching_eta_abs_error_seconds` and `matching_eta_signed_error_seconds` (by source) and `matching_eta_p90_covered_total`. A retried call returns the first outcome and is not counted twice. |
+| `POST /v1/rides/{id}/complete` | frees the driver at the drop-off point |
+
+Every match logs an `eta_prediction` line and every arrival an
+`eta_outcome` line with the same `ride_id`, so predictions can be joined
+with outcomes offline. Grafana plots online MAE, bias (late vs early) and
+p90 coverage per ETA source, which is how model drift or a bad deploy would
+show up after launch.
+
+When the ETA call fails, the heuristic now uses a speed for the current NYC
+hour (`FALLBACK_SPEED_BY_HOUR`, 24 values fitted at training time) instead
+of one constant.
+
 ## Results
 
 Hardware: one laptop (AMD Ryzen 7 7735HS, 8 cores / 16 threads, 15 GB RAM),

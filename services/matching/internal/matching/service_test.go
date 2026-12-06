@@ -3,6 +3,8 @@ package matching
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -16,13 +18,31 @@ type fakeStore struct {
 	taken   map[string]bool
 	err     error
 	claimed []string
+	rides   []store.Ride
 }
+
+func (f *fakeStore) MarkArrived(_ context.Context, id string, at time.Time) (*store.Ride, bool, error) {
+	for i := range f.rides {
+		if f.rides[i].ID == id {
+			first := f.rides[i].Status != "arrived"
+			if first {
+				f.rides[i].Status, f.rides[i].ArrivedAt = "arrived", at
+			}
+			r := f.rides[i]
+			return &r, first, nil
+		}
+	}
+	return nil, false, store.ErrRideNotFound
+}
+
+func (f *fakeStore) Complete(context.Context, string, geo.Point) error { return nil }
 
 func (f *fakeStore) Nearby(context.Context, geo.Point, float64, int, time.Duration) ([]store.Candidate, error) {
 	return f.cands, f.err
 }
 
-func (f *fakeStore) Claim(_ context.Context, id string) (bool, error) {
+func (f *fakeStore) Claim(_ context.Context, ride store.Ride) (bool, error) {
+	id := ride.DriverID
 	f.claimed = append(f.claimed, id)
 	if f.taken[id] {
 		return false, nil
@@ -31,12 +51,15 @@ func (f *fakeStore) Claim(_ context.Context, id string) (bool, error) {
 		f.taken = map[string]bool{}
 	}
 	f.taken[id] = true
+	f.rides = append(f.rides, ride)
 	return true, nil
 }
 
 type fakeEstimator struct{ res eta.Result }
 
 func (f fakeEstimator) Estimate(context.Context, geo.Point, []eta.Origin) eta.Result { return f.res }
+
+var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 var cfg = Config{RadiusKm: 5, Candidates: 8, DriverMaxAge: 30 * time.Second}
 
@@ -51,8 +74,8 @@ func threeDrivers() []store.Candidate {
 func TestPicksLowestETANotNearest(t *testing.T) {
 	// "a" is closest but across a river; the model says "b" arrives first.
 	s := &fakeStore{cands: threeDrivers()}
-	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{600, 240, 400}, Source: "model"}}, cfg)
-	m, err := svc.Request(context.Background(), geo.Point{})
+	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{600, 240, 400}, Source: "model"}}, cfg, quiet)
+	m, err := svc.Request(context.Background(), "u1", geo.Point{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +86,8 @@ func TestPicksLowestETANotNearest(t *testing.T) {
 
 func TestFallsThroughWhenBestDriverAlreadyClaimed(t *testing.T) {
 	s := &fakeStore{cands: threeDrivers(), taken: map[string]bool{"b": true}}
-	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{600, 240, 400}, Source: "model"}}, cfg)
-	m, err := svc.Request(context.Background(), geo.Point{})
+	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{600, 240, 400}, Source: "model"}}, cfg, quiet)
+	m, err := svc.Request(context.Background(), "u1", geo.Point{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,36 +97,68 @@ func TestFallsThroughWhenBestDriverAlreadyClaimed(t *testing.T) {
 }
 
 func TestNoCandidates(t *testing.T) {
-	svc := NewService(&fakeStore{}, fakeEstimator{}, cfg)
-	if _, err := svc.Request(context.Background(), geo.Point{}); !errors.Is(err, ErrNoDriver) {
+	svc := NewService(&fakeStore{}, fakeEstimator{}, cfg, quiet)
+	if _, err := svc.Request(context.Background(), "u1", geo.Point{}); !errors.Is(err, ErrNoDriver) {
 		t.Fatalf("want ErrNoDriver, got %v", err)
 	}
 }
 
 func TestAllCandidatesLostToOtherRequests(t *testing.T) {
 	s := &fakeStore{cands: threeDrivers(), taken: map[string]bool{"a": true, "b": true, "c": true}}
-	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{1, 2, 3}, Source: "model"}}, cfg)
-	if _, err := svc.Request(context.Background(), geo.Point{}); !errors.Is(err, ErrNoDriver) {
+	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{1, 2, 3}, Source: "model"}}, cfg, quiet)
+	if _, err := svc.Request(context.Background(), "u1", geo.Point{}); !errors.Is(err, ErrNoDriver) {
 		t.Fatalf("want ErrNoDriver, got %v", err)
 	}
 }
 
 func TestStoreErrorPropagates(t *testing.T) {
 	boom := errors.New("redis down")
-	svc := NewService(&fakeStore{err: boom}, fakeEstimator{}, cfg)
-	if _, err := svc.Request(context.Background(), geo.Point{}); !errors.Is(err, boom) {
+	svc := NewService(&fakeStore{err: boom}, fakeEstimator{}, cfg, quiet)
+	if _, err := svc.Request(context.Background(), "u1", geo.Point{}); !errors.Is(err, boom) {
 		t.Fatalf("want redis error, got %v", err)
 	}
 }
 
 func TestFallbackSourceIsReported(t *testing.T) {
 	s := &fakeStore{cands: threeDrivers()}
-	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{70, 190, 350}, Source: "fallback", FallbackReason: "timeout"}}, cfg)
-	m, err := svc.Request(context.Background(), geo.Point{})
+	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{70, 190, 350}, Source: "fallback", FallbackReason: "timeout"}}, cfg, quiet)
+	m, err := svc.Request(context.Background(), "u1", geo.Point{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if m.ETASource != "fallback" || m.FallbackReason != "timeout" || m.DriverID != "a" {
 		t.Fatalf("unexpected match %+v", m)
+	}
+}
+
+func TestRideRecordsPredictionAndOutcome(t *testing.T) {
+	s := &fakeStore{cands: threeDrivers()}
+	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{600, 240, 400}, P90Seconds: []float64{900, 300, 500},
+		Source: "model", ModelVersion: "v"}}, cfg, quiet)
+	start := time.Unix(1_700_000_000, 0)
+	svc.now = func() time.Time { return start }
+	m, err := svc.Request(context.Background(), "u1", geo.Point{Lat: 40.7, Lon: -73.9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := s.rides[len(s.rides)-1]
+	if r.ID != m.RideID || r.ETASeconds != 240 || r.ETAP90Seconds != 300 || r.RiderID != "u1" || r.ETASource != "model" {
+		t.Fatalf("ride not recorded with its prediction: %+v", r)
+	}
+
+	svc.now = func() time.Time { return start.Add(270 * time.Second) } // 30 s late
+	o, err := svc.Arrived(context.Background(), m.RideID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ActualS != 270 || o.ErrorS != 30 || o.WithinP90 == nil || !*o.WithinP90 || o.AlreadyArrived {
+		t.Fatalf("unexpected outcome %+v", o)
+	}
+	again, _ := svc.Arrived(context.Background(), m.RideID)
+	if !again.AlreadyArrived || again.ActualS != 270 {
+		t.Fatalf("a retried arrival must not be re-timed: %+v", again)
+	}
+	if _, err := svc.Arrived(context.Background(), "nope"); !errors.Is(err, store.ErrRideNotFound) {
+		t.Fatalf("want ErrRideNotFound, got %v", err)
 	}
 }

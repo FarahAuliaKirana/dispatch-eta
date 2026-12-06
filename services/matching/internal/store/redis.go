@@ -4,6 +4,8 @@
 //
 //	drivers:available  GEO set of drivers that can take a ride (member = driver id)
 //	drivers:seen       ZSET driver id -> unix seconds of the last location ping
+//	driver:{id}:ride   ride id while the driver is on a ride (see rides.go)
+//	ride:{id}          HASH ride state, prediction and outcome (see rides.go)
 //
 // A driver is matchable only if it is in drivers:available and its last ping is
 // recent; a phone that drops off the network stops being offered after MaxAge.
@@ -11,7 +13,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -99,14 +100,4 @@ func (r *Redis) Nearby(ctx context.Context, p geo.Point, radiusKm float64, k int
 		r.rdb.ZRem(ctx, keyAvailable, stale...)
 	}
 	return out, nil
-}
-
-// Claim marks a driver busy. Exactly one concurrent caller gets true: ZREM is
-// atomic and returns 1 only for the call that actually removed the member.
-func (r *Redis) Claim(ctx context.Context, driverID string) (bool, error) {
-	n, err := r.rdb.ZRem(ctx, keyAvailable, driverID).Result()
-	if err != nil && !errors.Is(err, redis.Nil) {
-		return false, err
-	}
-	return n == 1, nil
 }

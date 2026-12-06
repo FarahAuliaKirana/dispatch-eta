@@ -28,8 +28,9 @@ type Origin struct {
 // Result holds one ETA per origin, in the same order as the request.
 type Result struct {
 	Seconds        []float64
-	Source         string // "model" or "fallback"
-	FallbackReason string // empty when Source == "model"
+	P90Seconds     []float64 // nil when the model gave no interval (or on fallback)
+	Source         string    // "model" or "fallback"
+	FallbackReason string    // empty when Source == "model"
 	ModelVersion   string
 }
 
@@ -60,8 +61,9 @@ type candidate struct {
 type batchResponse struct {
 	ModelVersion string `json:"model_version"`
 	Etas         []struct {
-		ID         string  `json:"id"`
-		EtaSeconds float64 `json:"eta_seconds"`
+		ID            string  `json:"id"`
+		EtaSeconds    float64 `json:"eta_seconds"`
+		EtaP90Seconds float64 `json:"eta_p90_seconds"`
 	} `json:"etas"`
 }
 
@@ -71,7 +73,7 @@ type StatusError struct{ Code int }
 func (e *StatusError) Error() string { return fmt.Sprintf("eta service returned %d", e.Code) }
 
 // Batch asks the model for every origin's ETA to pickup. The caller owns the deadline.
-func (c *Client) Batch(ctx context.Context, pickup geo.Point, origins []Origin) ([]float64, string, error) {
+func (c *Client) Batch(ctx context.Context, pickup geo.Point, origins []Origin) (Prediction, error) {
 	body := batchRequest{Pickup: pickup, Candidates: make([]candidate, len(origins))}
 	for i, o := range origins {
 		body.Candidates[i] = candidate{ID: o.ID, Lat: o.Location.Lat, Lon: o.Location.Lon}
@@ -79,45 +81,62 @@ func (c *Client) Batch(ctx context.Context, pickup geo.Point, origins []Origin) 
 	buf, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/eta/batch", bytes.NewReader(buf))
 	if err != nil {
-		return nil, "", err
+		return Prediction{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, "", err
+		return Prediction{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		io.Copy(io.Discard, resp.Body)
-		return nil, "", &StatusError{Code: resp.StatusCode}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return Prediction{}, &StatusError{Code: resp.StatusCode}
 	}
 	var out batchResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, "", fmt.Errorf("decode: %w", err)
+		return Prediction{}, fmt.Errorf("decode: %w", err)
 	}
 	if len(out.Etas) != len(origins) {
-		return nil, "", fmt.Errorf("decode: got %d etas for %d origins", len(out.Etas), len(origins))
+		return Prediction{}, fmt.Errorf("decode: got %d etas for %d origins", len(out.Etas), len(origins))
 	}
-	secs := make([]float64, len(origins))
+	p := Prediction{Seconds: make([]float64, len(origins)), ModelVersion: out.ModelVersion}
+	hasP90 := true
+	p90 := make([]float64, len(origins))
 	for i, e := range out.Etas {
 		if e.ID != origins[i].ID {
-			return nil, "", fmt.Errorf("decode: eta %d is for %q, want %q", i, e.ID, origins[i].ID)
+			return Prediction{}, fmt.Errorf("decode: eta %d is for %q, want %q", i, e.ID, origins[i].ID)
 		}
-		secs[i] = e.EtaSeconds
+		p.Seconds[i] = e.EtaSeconds
+		p90[i] = e.EtaP90Seconds
+		hasP90 = hasP90 && e.EtaP90Seconds > 0
 	}
-	return secs, out.ModelVersion, nil
+	if hasP90 {
+		p.P90Seconds = p90
+	}
+	return p, nil
+}
+
+// Prediction is one successful model answer.
+type Prediction struct {
+	Seconds      []float64
+	P90Seconds   []float64
+	ModelVersion string
 }
 
 // Batcher is what the estimator needs from a client; tests swap in fakes.
 type Batcher interface {
-	Batch(ctx context.Context, pickup geo.Point, origins []Origin) ([]float64, string, error)
+	Batch(ctx context.Context, pickup geo.Point, origins []Origin) (Prediction, error)
 }
 
 // Config controls the fallback estimator.
 type Config struct {
 	Timeout          time.Duration // per-call deadline for the ETA service
 	FallbackSpeedKmh float64       // effective straight-line speed for the heuristic
-	MinSeconds       float64       // floor for heuristic ETAs
+	// Optional: 24 speeds indexed by local NYC hour; overrides FallbackSpeedKmh.
+	// Evening peak is far slower than 4 am, so one constant is wrong most of the day.
+	FallbackSpeedByHour []float64
+	MinSeconds          float64 // floor for heuristic ETAs
 	// The breaker opens when at least BreakerRatio of the last BreakerWindow
 	// calls failed. A rate over a window, not a run of consecutive failures:
 	// at 100 rps many calls are in flight at once, so one 150 ms latency spike
@@ -158,7 +177,7 @@ func (e *Estimator) Estimate(ctx context.Context, pickup geo.Point, origins []Or
 	callCtx, cancel := context.WithTimeout(ctx, e.cfg.Timeout)
 	defer cancel()
 	start := time.Now()
-	secs, version, err := e.client.Batch(callCtx, pickup, origins)
+	pred, err := e.client.Batch(callCtx, pickup, origins)
 	elapsed := time.Since(start).Seconds()
 	if err != nil {
 		reason := classify(err)
@@ -168,7 +187,7 @@ func (e *Estimator) Estimate(ctx context.Context, pickup geo.Point, origins []Or
 	}
 	metrics.ETACallDuration.WithLabelValues("ok").Observe(elapsed)
 	e.recordSuccess()
-	return Result{Seconds: secs, Source: "model", ModelVersion: version}
+	return Result{Seconds: pred.Seconds, P90Seconds: pred.P90Seconds, Source: "model", ModelVersion: pred.ModelVersion}
 }
 
 func (e *Estimator) fallback(pickup geo.Point, origins []Origin, reason string, err error) Result {
@@ -178,11 +197,29 @@ func (e *Estimator) fallback(pickup geo.Point, origins []Origin, reason string, 
 		attrs = append(attrs, "error", err.Error())
 	}
 	e.log.Warn("eta_fallback", attrs...)
+	speed := e.fallbackSpeed()
 	secs := make([]float64, len(origins))
 	for i, o := range origins {
-		secs[i] = geo.HeuristicETASeconds(geo.HaversineKm(o.Location, pickup), e.cfg.FallbackSpeedKmh, e.cfg.MinSeconds)
+		secs[i] = geo.HeuristicETASeconds(geo.HaversineKm(o.Location, pickup), speed, e.cfg.MinSeconds)
 	}
 	return Result{Seconds: secs, Source: "fallback", FallbackReason: reason}
+}
+
+var nyc = mustLoad("America/New_York")
+
+func mustLoad(name string) *time.Location {
+	loc, err := time.LoadLocation(name) // tzdata is embedded in main via time/tzdata
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+func (e *Estimator) fallbackSpeed() float64 {
+	if len(e.cfg.FallbackSpeedByHour) == 24 {
+		return e.cfg.FallbackSpeedByHour[e.now().In(nyc).Hour()]
+	}
+	return e.cfg.FallbackSpeedKmh
 }
 
 func classify(err error) string {

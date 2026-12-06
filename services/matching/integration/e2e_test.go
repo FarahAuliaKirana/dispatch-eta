@@ -82,7 +82,7 @@ func newStack(t *testing.T) *stack {
 	est := eta.NewEstimator(eta.NewClient(etaStub.URL), eta.Config{
 		Timeout: 80 * time.Millisecond, FallbackSpeedKmh: 15, MinSeconds: 60,
 	}, log)
-	svc := matching.NewService(drivers, est, matching.Config{RadiusKm: 5, Candidates: 8, DriverMaxAge: time.Minute})
+	svc := matching.NewService(drivers, est, matching.Config{RadiusKm: 5, Candidates: 8, DriverMaxAge: time.Minute}, log)
 	srv := httptest.NewServer(api.New(drivers, svc, log).Handler())
 	t.Cleanup(srv.Close)
 	st.url = srv.URL
@@ -194,4 +194,29 @@ func TestConcurrentRidesNeverShareADriver(t *testing.T) {
 		t.Fatalf("assigned %d drivers, %d not found", len(assigned), notFound.Load())
 	}
 	t.Logf("%d/%d drivers assigned, %d riders got 404", len(assigned), drivers, notFound.Load())
+}
+
+func TestRideLifecycleFreesDriverAtDropoff(t *testing.T) {
+	s := newStack(t)
+	s.driver(t, "d1", 40.7585, -73.9850)
+	code, m := s.post(t, "/v1/rides", pickup)
+	if code != 201 {
+		t.Fatalf("ride: %d %v", code, m)
+	}
+	id := m["ride_id"].(string)
+	if code, _ = s.post(t, "/v1/rides", pickup); code != 404 {
+		t.Fatalf("driver should be busy, got %d", code)
+	}
+	code, o := s.post(t, "/v1/rides/"+id+"/arrived", nil)
+	if code != 200 || o["predicted_s"] == nil || o["actual_s"] == nil {
+		t.Fatalf("arrived: %d %v", code, o)
+	}
+	// drop-off at Union Square; the driver becomes available there
+	if code, _ = s.post(t, "/v1/rides/"+id+"/complete", map[string]float64{"lat": 40.7359, "lon": -73.9911}); code != 204 {
+		t.Fatalf("complete: %d", code)
+	}
+	unionSq := map[string]any{"rider_id": "u2", "pickup": map[string]float64{"lat": 40.7360, "lon": -73.9910}}
+	if code, m = s.post(t, "/v1/rides", unionSq); code != 201 || m["driver_id"] != "d1" {
+		t.Fatalf("driver should be free at the drop-off: %d %v", code, m)
+	}
 }

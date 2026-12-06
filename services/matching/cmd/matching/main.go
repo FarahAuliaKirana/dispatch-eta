@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // the fallback speed is per NYC local hour; alpine has no zoneinfo
 
 	"github.com/redis/go-redis/v9"
 
@@ -29,19 +31,20 @@ func main() {
 	drivers := store.NewRedis(rdb)
 
 	estimator := eta.NewEstimator(eta.NewClient(env("ETA_URL", "http://localhost:8000")), eta.Config{
-		Timeout:          envDuration("ETA_TIMEOUT", 150*time.Millisecond),
-		FallbackSpeedKmh: envFloat("FALLBACK_SPEED_KMH", 12.71),
-		MinSeconds:       60,
-		BreakerWindow:    envInt("BREAKER_WINDOW", 20),
-		BreakerRatio:     envFloat("BREAKER_RATIO", 0.5),
-		BreakerCooldown:  envDuration("BREAKER_COOLDOWN", 2*time.Second),
+		Timeout:             envDuration("ETA_TIMEOUT", 150*time.Millisecond),
+		FallbackSpeedKmh:    envFloat("FALLBACK_SPEED_KMH", 12.71),
+		FallbackSpeedByHour: envFloats("FALLBACK_SPEED_BY_HOUR"),
+		MinSeconds:          60,
+		BreakerWindow:       envInt("BREAKER_WINDOW", 20),
+		BreakerRatio:        envFloat("BREAKER_RATIO", 0.5),
+		BreakerCooldown:     envDuration("BREAKER_COOLDOWN", 2*time.Second),
 	}, log)
 
 	svc := matching.NewService(drivers, estimator, matching.Config{
 		RadiusKm:     envFloat("SEARCH_RADIUS_KM", 5),
 		Candidates:   envInt("CANDIDATES", 8),
 		DriverMaxAge: envDuration("DRIVER_MAX_AGE", 30*time.Second),
-	})
+	}, log)
 
 	srv := &http.Server{
 		Addr:              ":" + env("PORT", "8080"),
@@ -84,6 +87,23 @@ func envFloat(key string, def float64) float64 {
 		return v
 	}
 	return def
+}
+
+// envFloats parses a comma-separated list; anything malformed yields nil.
+func envFloats(key string) []float64 {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return nil
+	}
+	var out []float64
+	for _, part := range strings.Split(raw, ",") {
+		v, err := strconv.ParseFloat(strings.TrimSpace(part), 64)
+		if err != nil {
+			return nil
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func envDuration(key string, def time.Duration) time.Duration {
