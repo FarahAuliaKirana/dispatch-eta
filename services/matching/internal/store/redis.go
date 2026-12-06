@@ -45,17 +45,34 @@ func NewRedis(rdb *redis.Client) *Redis {
 
 func (r *Redis) Ping(ctx context.Context) error { return r.rdb.Ping(ctx).Err() }
 
-// UpsertLocation records a ping. Unavailable drivers are removed from the geo set.
-func (r *Redis) UpsertLocation(ctx context.Context, driverID string, p geo.Point, available bool) error {
-	pipe := r.rdb.TxPipeline()
+// upsertScript applies a ping atomically. available=1 re-adds the driver to
+// the geo set unless it is on a ride: a driver app that keeps sending
+// "available" during a trip must not be offered to a second rider.
+var upsertScript = redis.NewScript(`
+local result = 1
+if ARGV[5] == '1' then
+  if redis.call('EXISTS', KEYS[3]) == 0 then
+    redis.call('GEOADD', KEYS[1], ARGV[2], ARGV[3], ARGV[1])
+  else
+    result = 2
+  end
+else
+  redis.call('ZREM', KEYS[1], ARGV[1])
+end
+redis.call('ZADD', KEYS[2], ARGV[4], ARGV[1])
+return result`)
+
+// UpsertLocation records a ping. Unavailable drivers are removed from the geo
+// set. ignoredBusy is true when the driver claimed to be available while still
+// on a ride; the position is refreshed but the driver is not offered.
+func (r *Redis) UpsertLocation(ctx context.Context, driverID string, p geo.Point, available bool) (ignoredBusy bool, err error) {
+	avail := "0"
 	if available {
-		pipe.GeoAdd(ctx, keyAvailable, &redis.GeoLocation{Name: driverID, Longitude: p.Lon, Latitude: p.Lat})
-	} else {
-		pipe.ZRem(ctx, keyAvailable, driverID)
+		avail = "1"
 	}
-	pipe.ZAdd(ctx, keySeen, redis.Z{Score: float64(r.now().Unix()), Member: driverID})
-	_, err := pipe.Exec(ctx)
-	return err
+	n, err := upsertScript.Run(ctx, r.rdb, []string{keyAvailable, keySeen, driverRideKey(driverID)},
+		driverID, fmtF(p.Lon), fmtF(p.Lat), r.now().Unix(), avail).Int()
+	return n == 2, err
 }
 
 // Nearby returns up to k fresh available drivers within radiusKm, closest first.

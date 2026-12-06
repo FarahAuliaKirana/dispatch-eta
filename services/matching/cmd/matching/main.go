@@ -48,7 +48,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              ":" + env("PORT", "8080"),
-		Handler:           api.New(drivers, svc, log).Handler(),
+		Handler:           api.New(drivers, svc, drivers, log).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

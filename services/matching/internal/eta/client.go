@@ -159,6 +159,11 @@ type Estimator struct {
 	filled    int
 	failures  int
 	openUntil time.Time
+	// After the cooldown the breaker is half-open: exactly one call (the
+	// probe) goes to the service while the rest keep falling back. Without
+	// this, every call after a cooldown hit a dead service and waited out
+	// the full timeout until the failure window filled again.
+	probing bool
 }
 
 func NewEstimator(client Batcher, cfg Config, log *slog.Logger) *Estimator {
@@ -171,7 +176,8 @@ func NewEstimator(client Batcher, cfg Config, log *slog.Logger) *Estimator {
 
 // Estimate never fails: on any problem it returns heuristic ETAs and says why.
 func (e *Estimator) Estimate(ctx context.Context, pickup geo.Point, origins []Origin) Result {
-	if e.breakerOpen() {
+	allowed, probe := e.admit()
+	if !allowed {
 		return e.fallback(pickup, origins, "circuit_open", nil)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, e.cfg.Timeout)
@@ -182,11 +188,11 @@ func (e *Estimator) Estimate(ctx context.Context, pickup geo.Point, origins []Or
 	if err != nil {
 		reason := classify(err)
 		metrics.ETACallDuration.WithLabelValues(reason).Observe(elapsed)
-		e.recordFailure()
+		e.record(true, probe)
 		return e.fallback(pickup, origins, reason, err)
 	}
 	metrics.ETACallDuration.WithLabelValues("ok").Observe(elapsed)
-	e.recordSuccess()
+	e.record(false, probe)
 	return Result{Seconds: pred.Seconds, P90Seconds: pred.P90Seconds, Source: "model", ModelVersion: pred.ModelVersion}
 }
 
@@ -241,30 +247,47 @@ func classify(err error) string {
 	}
 }
 
-func (e *Estimator) breakerOpen() bool {
+// admit decides whether this call may reach the ETA service. probe is true
+// for the single call let through while the breaker is half-open.
+func (e *Estimator) admit() (allowed, probe bool) {
 	if e.outcomes == nil {
-		return false
+		return true, false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	open := e.now().Before(e.openUntil)
-	if open {
-		metrics.BreakerOpen.Set(1)
-	} else {
+	switch {
+	case e.openUntil.IsZero():
 		metrics.BreakerOpen.Set(0)
+		return true, false
+	case e.now().Before(e.openUntil) || e.probing:
+		metrics.BreakerOpen.Set(1)
+		return false, false
+	default: // cooldown over: half-open, let one probe through
+		e.probing = true
+		return true, true
 	}
-	return open
 }
 
-func (e *Estimator) recordFailure() { e.record(true) }
-func (e *Estimator) recordSuccess() { e.record(false) }
-
-func (e *Estimator) record(failed bool) {
+func (e *Estimator) record(failed, probe bool) {
 	if e.outcomes == nil {
 		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if probe {
+		e.probing = false
+		if failed {
+			e.openUntil = e.now().Add(e.cfg.BreakerCooldown)
+			e.log.Warn("eta_circuit_probe_failed", "cooldown", e.cfg.BreakerCooldown.String())
+		} else {
+			e.openUntil = time.Time{}
+			e.log.Info("eta_circuit_closed")
+		}
+		return
+	}
+	if !e.openUntil.IsZero() {
+		return // a call admitted before the breaker opened; its outcome is stale
+	}
 	if e.filled == len(e.outcomes) && e.outcomes[e.next] {
 		e.failures--
 	}

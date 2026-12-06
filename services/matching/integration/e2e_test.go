@@ -83,7 +83,7 @@ func newStack(t *testing.T) *stack {
 		Timeout: 80 * time.Millisecond, FallbackSpeedKmh: 15, MinSeconds: 60,
 	}, log)
 	svc := matching.NewService(drivers, est, matching.Config{RadiusKm: 5, Candidates: 8, DriverMaxAge: time.Minute}, log)
-	srv := httptest.NewServer(api.New(drivers, svc, log).Handler())
+	srv := httptest.NewServer(api.New(drivers, svc, drivers, log).Handler())
 	t.Cleanup(srv.Close)
 	st.url = srv.URL
 	return st

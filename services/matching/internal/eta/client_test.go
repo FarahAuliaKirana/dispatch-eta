@@ -1,6 +1,7 @@
 package eta
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -147,11 +148,66 @@ func TestCircuitBreakerOpensOnFailureRateAndCloses(t *testing.T) {
 		t.Fatalf("breaker should short-circuit: reason=%q calls=%d", res.FallbackReason, calls.Load())
 	}
 
+	// still failing after the cooldown: the single probe fails and the
+	// breaker opens again without letting other calls through
+	now = now.Add(2 * time.Minute)
+	if res = est.Estimate(context.Background(), pickup, origins); res.FallbackReason == "circuit_open" {
+		t.Fatalf("after cooldown one probe should reach the service, got %+v", res)
+	}
+	if calls.Load() != 5 {
+		t.Fatalf("probe should have been sent, calls=%d", calls.Load())
+	}
+	if res = est.Estimate(context.Background(), pickup, origins); res.FallbackReason != "circuit_open" || calls.Load() != 5 {
+		t.Fatalf("failed probe must reopen the breaker: reason=%q calls=%d", res.FallbackReason, calls.Load())
+	}
+
 	srvOK := etaServer(t, okHandler(&calls)) // the service has recovered
 	est.client = NewClient(srvOK.URL)
-	now = now.Add(2 * time.Minute) // past cooldown
-	if res = est.Estimate(context.Background(), pickup, origins); res.Source != "model" {
-		t.Fatalf("breaker should close after cooldown, got %+v", res)
+	now = now.Add(2 * time.Minute)
+	for i := 0; i < 3; i++ {
+		if res = est.Estimate(context.Background(), pickup, origins); res.Source != "model" {
+			t.Fatalf("call %d: breaker should close after a successful probe, got %+v", i, res)
+		}
+	}
+}
+
+func TestHalfOpenAllowsOneProbeAtATime(t *testing.T) {
+	var calls atomic.Int32
+	release := make(chan struct{})
+	srv := etaServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		<-release
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		okHandler(&calls)(w, r)
+	})
+	c := cfg()
+	c.Timeout = 2 * time.Second
+	now := time.Unix(1_700_000_000, 0)
+	est := NewEstimator(NewClient(srv.URL), c, quietLog)
+	est.now = func() time.Time { return now }
+	est.openUntil = now.Add(-time.Second) // cooldown just ended
+
+	done := make(chan Result)
+	go func() { done <- est.Estimate(context.Background(), pickup, origins) }()
+	deadline := time.Now().Add(time.Second)
+	for {
+		est.mu.Lock()
+		p := est.probing
+		est.mu.Unlock()
+		if p || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if res := est.Estimate(context.Background(), pickup, origins); res.FallbackReason != "circuit_open" {
+		t.Fatalf("second caller during the probe should fall back immediately, got %+v", res)
+	}
+	close(release)
+	if res := <-done; res.Source != "model" {
+		t.Fatalf("probe should succeed, got %+v", res)
+	}
+	if res := est.Estimate(context.Background(), pickup, origins); res.Source != "model" {
+		t.Fatalf("breaker should be closed after the probe, got %+v", res)
 	}
 }
 

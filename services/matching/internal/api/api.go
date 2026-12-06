@@ -20,8 +20,15 @@ import (
 
 // LocationStore ingests driver pings.
 type LocationStore interface {
-	UpsertLocation(ctx context.Context, driverID string, p geo.Point, available bool) error
+	UpsertLocation(ctx context.Context, driverID string, p geo.Point, available bool) (ignoredBusy bool, err error)
 	Ping(ctx context.Context) error
+}
+
+// IdempotencyStore makes ride requests safe to retry.
+type IdempotencyStore interface {
+	BeginIdempotent(ctx context.Context, scope, key string) (replay []byte, err error)
+	FinishIdempotent(ctx context.Context, scope, key string, response []byte) error
+	AbortIdempotent(ctx context.Context, scope, key string) error
 }
 
 // Matcher assigns rides and tracks them until the driver is free again.
@@ -34,11 +41,12 @@ type Matcher interface {
 type Server struct {
 	locations LocationStore
 	matcher   Matcher
+	idem      IdempotencyStore
 	log       *slog.Logger
 }
 
-func New(locations LocationStore, matcher Matcher, log *slog.Logger) *Server {
-	return &Server{locations: locations, matcher: matcher, log: log}
+func New(locations LocationStore, matcher Matcher, idem IdempotencyStore, log *slog.Logger) *Server {
+	return &Server{locations: locations, matcher: matcher, idem: idem, log: log}
 }
 
 // Handler wires the routes. Each route is wrapped to record latency under its pattern.
@@ -80,12 +88,16 @@ func (s *Server) postLocation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	available := b.Available == nil || *b.Available
-	if err := s.locations.UpsertLocation(r.Context(), id, p, available); err != nil {
+	ignoredBusy, err := s.locations.UpsertLocation(r.Context(), id, p, available)
+	if err != nil {
 		s.log.Error("location_upsert_failed", "driver_id", id, "error", err.Error())
 		writeErr(w, http.StatusServiceUnavailable, "store unavailable")
 		return
 	}
 	metrics.LocationUpdates.Inc()
+	if ignoredBusy {
+		metrics.BusyAvailableIgnored.Inc()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -96,11 +108,43 @@ type rideBody struct {
 
 func (s *Server) postRide(w http.ResponseWriter, r *http.Request) {
 	var b rideBody
-	if err := decode(r, &b); err != nil || b.Pickup == nil || !b.Pickup.Valid() {
+	if err := decode(r, &b); err != nil || b.Pickup == nil || !b.Pickup.Valid() || len(b.RiderID) > 64 {
 		writeErr(w, http.StatusBadRequest, "body must be {rider_id, pickup: {lat, lon}}")
 		return
 	}
+
+	// A client that times out and retries must not get a second driver.
+	// The key is scoped to the rider so two riders cannot collide.
+	key := r.Header.Get("Idempotency-Key")
+	if len(key) > 128 {
+		writeErr(w, http.StatusBadRequest, "Idempotency-Key longer than 128 characters")
+		return
+	}
+	if key != "" {
+		replay, err := s.idem.BeginIdempotent(r.Context(), b.RiderID, key)
+		switch {
+		case errors.Is(err, store.ErrInProgress):
+			writeErr(w, http.StatusConflict, "request_in_progress")
+			return
+		case err != nil:
+			s.log.Error("idempotency_failed", "error", err.Error())
+			writeErr(w, http.StatusServiceUnavailable, "store unavailable")
+			return
+		case replay != nil:
+			metrics.IdempotentReplays.Inc()
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Idempotent-Replayed", "true")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(replay)
+			return
+		}
+	}
+
 	m, err := s.matcher.Request(r.Context(), b.RiderID, *b.Pickup)
+	if err != nil && key != "" {
+		// nothing was created, so a retry should run again
+		_ = s.idem.AbortIdempotent(context.WithoutCancel(r.Context()), b.RiderID, key)
+	}
 	switch {
 	case errors.Is(err, matching.ErrNoDriver):
 		writeErr(w, http.StatusNotFound, "no_driver_available")
@@ -110,7 +154,15 @@ func (s *Server) postRide(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.log.Info("ride_matched", "ride_id", m.RideID, "rider_id", b.RiderID, "driver_id", m.DriverID,
 			"eta_s", m.ETASeconds, "eta_source", m.ETASource)
-		writeJSON(w, http.StatusCreated, m)
+		body, _ := json.Marshal(m)
+		if key != "" {
+			if err := s.idem.FinishIdempotent(context.WithoutCancel(r.Context()), b.RiderID, key, body); err != nil {
+				s.log.Error("idempotency_store_failed", "ride_id", m.RideID, "error", err.Error())
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write(body)
 	}
 }
 

@@ -3,8 +3,10 @@
 //   docker compose run --rm k6 run dispatch.js
 //   docker compose run --rm -e RIDE_RPS=200 -e TAG=high k6 run dispatch.js
 //
-// Pings re-mark drivers as available, so a driver matched to a ride comes back
-// into supply on its next ping: a crude model of trips completing.
+// Every matched ride is completed at once at a random drop-off, which puts
+// the driver back into supply (pings from a driver on a ride are ignored).
+// This keeps supply constant so the test measures the matcher, not
+// depletion.
 import http from 'k6/http';
 import { check } from 'k6';
 import { Counter } from 'k6/metrics';
@@ -72,6 +74,8 @@ export function ride() {
   if (res.status === 201) {
     const src = res.json('eta_source');
     if (src === 'model') etaModel.add(1); else etaFallback.add(1);
+    const done = http.post(`${BASE}/v1/rides/${res.json('ride_id')}/complete`, JSON.stringify(point()), params('complete'));
+    check(done, { 'complete 204': (r) => r.status === 204 });
   } else if (res.status === 404) {
     noDriver.add(1);
   }

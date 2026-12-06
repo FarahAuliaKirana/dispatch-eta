@@ -21,10 +21,36 @@ type fakeLocations struct {
 	err       error
 }
 
-func (f *fakeLocations) UpsertLocation(_ context.Context, _ string, p geo.Point, available bool) error {
+func (f *fakeLocations) UpsertLocation(_ context.Context, _ string, p geo.Point, available bool) (bool, error) {
 	f.got = append(f.got, p)
 	f.available = append(f.available, available)
-	return f.err
+	return false, f.err
+}
+
+// fakeIdem mimics the Redis idempotency store in memory.
+type fakeIdem struct{ m map[string][]byte }
+
+func newIdem() *fakeIdem { return &fakeIdem{m: map[string][]byte{}} }
+
+func (f *fakeIdem) BeginIdempotent(_ context.Context, scope, key string) ([]byte, error) {
+	v, ok := f.m[scope+key]
+	switch {
+	case !ok:
+		f.m[scope+key] = nil
+		return nil, nil
+	case v == nil:
+		return nil, store.ErrInProgress
+	default:
+		return v, nil
+	}
+}
+func (f *fakeIdem) FinishIdempotent(_ context.Context, scope, key string, b []byte) error {
+	f.m[scope+key] = b
+	return nil
+}
+func (f *fakeIdem) AbortIdempotent(_ context.Context, scope, key string) error {
+	delete(f.m, scope+key)
+	return nil
 }
 func (f *fakeLocations) Ping(context.Context) error { return f.err }
 
@@ -62,7 +88,7 @@ var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 func TestLocationIngest(t *testing.T) {
 	loc := &fakeLocations{}
-	h := New(loc, fakeMatcher{}, quiet).Handler()
+	h := New(loc, fakeMatcher{}, newIdem(), quiet).Handler()
 
 	tests := []struct {
 		name, body string
@@ -88,7 +114,7 @@ func TestLocationIngest(t *testing.T) {
 }
 
 func TestLocationStoreDown(t *testing.T) {
-	h := New(&fakeLocations{err: errors.New("down")}, fakeMatcher{}, quiet).Handler()
+	h := New(&fakeLocations{err: errors.New("down")}, fakeMatcher{}, newIdem(), quiet).Handler()
 	if rec := do(t, h, "POST", "/v1/drivers/d1/location", `{"lat":40.75,"lon":-73.98}`); rec.Code != 503 {
 		t.Fatalf("want 503, got %d", rec.Code)
 	}
@@ -113,7 +139,7 @@ func TestRideRequest(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := New(&fakeLocations{}, tc.matcher, quiet).Handler()
+			h := New(&fakeLocations{}, tc.matcher, newIdem(), quiet).Handler()
 			rec := do(t, h, "POST", "/v1/rides", tc.body)
 			if rec.Code != tc.code || !strings.Contains(rec.Body.String(), tc.contain) {
 				t.Fatalf("got %d %s", rec.Code, rec.Body)
@@ -123,7 +149,7 @@ func TestRideRequest(t *testing.T) {
 }
 
 func TestMetricsEndpoint(t *testing.T) {
-	h := New(&fakeLocations{}, fakeMatcher{}, quiet).Handler()
+	h := New(&fakeLocations{}, fakeMatcher{}, newIdem(), quiet).Handler()
 	do(t, h, "GET", "/healthz", "")
 	rec := do(t, h, "GET", "/metrics", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "matching_http_request_duration_seconds") {
@@ -132,7 +158,7 @@ func TestMetricsEndpoint(t *testing.T) {
 }
 
 func TestRideLifecycleEndpoints(t *testing.T) {
-	h := New(&fakeLocations{}, fakeMatcher{}, quiet).Handler()
+	h := New(&fakeLocations{}, fakeMatcher{}, newIdem(), quiet).Handler()
 	tests := []struct {
 		name, path, body string
 		code             int
@@ -149,5 +175,58 @@ func TestRideLifecycleEndpoints(t *testing.T) {
 				t.Fatalf("got %d want %d: %s", rec.Code, tc.code, rec.Body)
 			}
 		})
+	}
+}
+
+type countingMatcher struct {
+	fakeMatcher
+	calls *int
+}
+
+func (c countingMatcher) Request(ctx context.Context, r string, p geo.Point) (*matching.Match, error) {
+	*c.calls++
+	return c.fakeMatcher.Request(ctx, r, p)
+}
+
+func TestIdempotentRideRequest(t *testing.T) {
+	calls := 0
+	idem := newIdem()
+	m := countingMatcher{fakeMatcher{m: &matching.Match{RideID: "r1", DriverID: "d1"}}, &calls}
+	h := New(&fakeLocations{}, m, idem, quiet).Handler()
+	body := `{"rider_id":"u1","pickup":{"lat":40.75,"lon":-73.98}}`
+	post := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/v1/rides", strings.NewReader(body))
+		req.Header.Set("Idempotency-Key", "abc")
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	first, second := post(), post()
+	if first.Code != 201 || second.Code != 201 || calls != 1 {
+		t.Fatalf("retry must replay, not rematch: codes %d %d, matcher calls %d", first.Code, second.Code, calls)
+	}
+	if first.Body.String() != second.Body.String() || second.Header().Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("replay differs: %q vs %q", first.Body, second.Body)
+	}
+
+	idem.m["u1"+"busy"] = nil // another request with this key is still running
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/rides", strings.NewReader(body))
+	req.Header.Set("Idempotency-Key", "busy")
+	h.ServeHTTP(rec, req)
+	if rec.Code != 409 {
+		t.Fatalf("in-progress key: want 409, got %d", rec.Code)
+	}
+}
+
+func TestNoDriverDoesNotBurnIdempotencyKey(t *testing.T) {
+	idem := newIdem()
+	h := New(&fakeLocations{}, fakeMatcher{err: matching.ErrNoDriver}, idem, quiet).Handler()
+	req := httptest.NewRequest("POST", "/v1/rides", strings.NewReader(`{"rider_id":"u1","pickup":{"lat":40.75,"lon":-73.98}}`))
+	req.Header.Set("Idempotency-Key", "k")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if _, kept := idem.m["u1k"]; rec.Code != 404 || kept {
+		t.Fatalf("a retry after no_driver must run again: code %d kept=%v", rec.Code, kept)
 	}
 }

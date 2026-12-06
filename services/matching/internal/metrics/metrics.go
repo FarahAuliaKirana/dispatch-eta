@@ -58,6 +58,16 @@ var (
 		Help: "Arrivals by whether the driver arrived within the promised p90.",
 	}, []string{"covered"})
 
+	BusyAvailableIgnored = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "matching_busy_available_ignored_total",
+		Help: "Pings that said available while the driver was still on a ride (not re-offered).",
+	})
+
+	IdempotentReplays = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "matching_idempotent_replays_total",
+		Help: "Ride requests answered from a stored response because the Idempotency-Key was seen before.",
+	})
+
 	BreakerOpen = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "matching_eta_circuit_open",
 		Help: "1 while the ETA circuit breaker is open.",

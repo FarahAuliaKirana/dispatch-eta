@@ -70,6 +70,16 @@ When the ETA call fails, the heuristic now uses a speed for the current NYC
 hour (`FALLBACK_SPEED_BY_HOUR`, 24 values fitted at training time) instead
 of one constant.
 
+**Safe retries and busy drivers**
+
+Three failure modes that a happy-path test never hits:
+
+| Problem | What happens without a guard | Guard |
+|---|---|---|
+| A rider's app times out on `POST /v1/rides` and retries | the retry claims a second driver; the first one drives to a rider who is not waiting | optional `Idempotency-Key` header. The first request reserves `idem:{rider}:{key}` with `SET NX` (10 min TTL) and stores its response; a retry gets the same ride back with `Idempotent-Replayed: true`, a retry that arrives while the first is still running gets `409`. A `404 no_driver` or an error releases the key, so a later retry runs again. |
+| A driver app keeps sending `available: true` during a trip | the driver re-enters the geo set and is offered to a second rider | the location update is a Lua script that skips `GEOADD` while `driver:{id}:ride` exists; the position is still refreshed and the ping is counted in `matching_busy_available_ignored_total` |
+| The ETA service is down for a long time | after each breaker cooldown, every in-flight ride goes to the dead service and waits the full deadline until the failure window fills again | half-open breaker: after the cooldown exactly one probe call goes through while all others keep falling back; a successful probe closes the breaker, a failed one reopens it |
+
 ## Results
 
 Hardware: one laptop (AMD Ryzen 7 7735HS, 8 cores / 16 threads, 15 GB RAM),
@@ -130,18 +140,20 @@ run had no latency rule, picked that model, and measured 17 ms for a single-row 
 at a fixed arrival rate, so a slow server cannot hide by slowing the load
 down:
 
-- **pings**: random drivers report a location in Midtown or Lower Manhattan
-  and become available again, which stands in for trips completing;
-- **rides**: random pickups in the same area.
+- **pings**: random drivers report a location in Midtown or Lower Manhattan;
+- **rides**: random pickups in the same area. Each matched ride is completed
+  at once at a random drop-off (`POST /v1/rides/{id}/complete`), which frees
+  the driver and keeps supply constant, so the test measures the matcher and
+  not supply running out.
 
 Each run lasts 2 minutes. Latency is client-side, measured by k6.
 
 | Scenario | Rides/s | Pings/s | Ride p50 | Ride p95 | Ride p99 | Ping p95 | ETA from model | HTTP errors |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [baseline](loadtest/results/baseline.json) | 100 | 300 | **10.6 ms** | **15.5 ms** | 20.1 ms | 2.2 ms | 99.99% | 0 |
+| [baseline](loadtest/results/baseline.json) | 100 | 300 | **11.2 ms** | **17.2 ms** | 23.0 ms | 2.5 ms | 99.99% | 0 |
 | [2× load](loadtest/results/ride-200rps.json) | 200 | 400 | 11.1 ms | 17.5 ms | 89.3 ms | 2.5 ms | 98.0% | 0 |
 | [3× load](loadtest/results/ride-300rps.json) | 300 | 600 | 2.9 ms | 153.5 ms | 157.1 ms | 2.7 ms | 4.9% | 0 |
-| [ETA service stopped](loadtest/results/eta-down.json) | 100 | 300 | 2.5 ms | 152.9 ms | 153.7 ms | 2.0 ms | 0% | 0 |
+| [ETA service stopped](loadtest/results/eta-down.json) | 100 | 300 | 2.9 ms | **4.1 ms** | 5.7 ms | 2.4 ms | 0% | 0 |
 
 How to read these rows:
 
@@ -153,10 +165,17 @@ How to read these rows:
   sits at the 150 ms deadline. k6 could not start 25 of the ~36,000
   scheduled rides on time (`dropped_iterations`), so the offered load was
   very slightly below 300/s.
-- **With the ETA container stopped** every ride is still matched. p95 is the
-  deadline: each time the breaker's 2 s cooldown ends, calls go through to the
-  dead service until it opens again, and 1,115 of the 12,000 rides (9.3%)
-  waited the full 150 ms (see Limitations).
+- **With the ETA container stopped** every ride is still matched, and only
+  81 of the 12,000 rides (0.7%) waited for the 150 ms deadline: the ~20 that
+  filled the failure window at the start, then one probe per 2 s cooldown.
+  Before the breaker had a half-open state, 1,115 rides (9.3%) waited, because
+  after each cooldown every in-flight call went to the dead service until the
+  window filled again; p95 was the deadline itself (152.9 ms, now 4.1 ms).
+- The baseline and ETA-down rows include one extra `complete` request per
+  ride, which the first version of this test did not send (it freed drivers
+  through their next ping, which the busy-driver guard now ignores); the
+  baseline was 10.6 ms p50 and 15.5 ms p95 then. The 2× and 3× rows are
+  still from that first version.
 
 **What the first load test found.** The [first 100 rides/s run](loadtest/results/first-run.md) had p95 37 ms
 and **35% fallbacks**, of which only 151 were real timeouts. The other 4,046
@@ -181,6 +200,7 @@ for 5 seconds. Three changes fixed it:
 | Redis GEO set (sorted set on a 52-bit geohash) | `GEOSEARCH … COUNT k` is one round trip, and `ZREM` gives an atomic claim for free | One Redis node holds the whole fleet; a city-scale deployment would shard by region |
 | Last-seen ZSET next to the GEO set | Members of a geo set never expire; staleness is checked at read time and stale drivers are evicted lazily | A stale driver can be returned by `GEOSEARCH` once, which is why the search over-fetches 2k |
 | One batch ETA call per ride | 8 candidates cost one HTTP round trip and one `predict()` | A slow batch delays every candidate together |
+| Circuit breaker on failure ratio with a half-open probe | A ratio over the last 20 calls ignores sparse failures; one probe after the cooldown tests recovery without sending every in-flight ride to a dead service | Recovery is detected at most one cooldown (2 s) late |
 | Timeout + heuristic fallback, never an error | A rider should get a driver even when the ML tier is down; a rough ETA is better than no match | The fallback ranks by straight-line distance, which is wrong across rivers and highways |
 | Fallback reason as a metric label and a JSON log line | `timeout`, `http_5xx`, `http_4xx`, `connection_error`, `bad_response` and `circuit_open` need different fixes | Label set is closed, so cardinality stays bounded |
 | Rank by ETA, claim in rank order | The nearest driver is often not the fastest; walking down the list handles lost races without an error | Under heavy contention a rider can lose all k candidates and get a 404 while drivers further away are still free (the concurrency test shows it) |
@@ -197,15 +217,12 @@ for 5 seconds. Three changes fixed it:
   centroids before prediction, so the model cannot tell apart two points in
   the same zone, and requests more than 5 km from any NYC zone get a 422 (the
   matcher then falls back). Areas outside NYC are out of scope.
-- **Circuit breaker has no half-open probe.** When the ETA service is fully
-  down, every call after a cooldown goes to the dead service until the
-  failure window fills again; 9.3% of rides in the ETA-down run waited the
-  full deadline. Letting a single probe through while the others keep
-  falling back would remove most of those waits (not yet measured; the
-  same run's p90, which excludes them, is 3.9 ms).
-- **One Redis, no persistence, no ride state.** Rides are not stored, and a
-  driver is released by its next `available: true` ping, not by a trip
-  lifecycle. Redis runs without persistence.
+- **One Redis, no persistence.** Rides and idempotency keys live in Redis
+  with a TTL (3 h and 10 min) and Redis runs without persistence, so a Redis
+  restart loses rides in progress. A production system would write rides to
+  a database and keep Redis for the hot geo index.
+- **Idempotency is opt-in and per rider.** Clients that do not send
+  `Idempotency-Key` can still double-book on a retry.
 - **Single-machine load test.** The load generator shares the CPU with the
   services. The 200 to 300 rides/s saturation point belongs to this laptop and
   4 Python workers, not to the design.

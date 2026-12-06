@@ -34,9 +34,9 @@ var timesSquare = geo.Point{Lat: 40.7580, Lon: -73.9855}
 func TestNearbyOrdersByDistanceAndRespectsRadius(t *testing.T) {
 	s := testRedis(t)
 	ctx := context.Background()
-	must(t, s.UpsertLocation(ctx, "far", geo.Point{Lat: 40.7800, Lon: -73.9600}, true))  // ~3 km
-	must(t, s.UpsertLocation(ctx, "near", geo.Point{Lat: 40.7590, Lon: -73.9845}, true)) // ~0.15 km
-	must(t, s.UpsertLocation(ctx, "jfk", geo.Point{Lat: 40.6413, Lon: -73.7781}, true))  // ~21 km
+	upsert(t, s, "far", geo.Point{Lat: 40.7800, Lon: -73.9600}, true)  // ~3 km
+	upsert(t, s, "near", geo.Point{Lat: 40.7590, Lon: -73.9845}, true) // ~0.15 km
+	upsert(t, s, "jfk", geo.Point{Lat: 40.6413, Lon: -73.7781}, true)  // ~21 km
 
 	got, err := s.Nearby(ctx, timesSquare, 5, 8, time.Minute)
 	must(t, err)
@@ -51,8 +51,8 @@ func TestNearbyOrdersByDistanceAndRespectsRadius(t *testing.T) {
 func TestUnavailableDriversAreNotReturned(t *testing.T) {
 	s := testRedis(t)
 	ctx := context.Background()
-	must(t, s.UpsertLocation(ctx, "d1", timesSquare, true))
-	must(t, s.UpsertLocation(ctx, "d1", timesSquare, false))
+	upsert(t, s, "d1", timesSquare, true)
+	upsert(t, s, "d1", timesSquare, false)
 	got, err := s.Nearby(ctx, timesSquare, 5, 8, time.Minute)
 	must(t, err)
 	if len(got) != 0 {
@@ -65,9 +65,9 @@ func TestStaleDriversAreSkippedAndEvicted(t *testing.T) {
 	ctx := context.Background()
 	base := time.Now()
 	s.now = func() time.Time { return base.Add(-2 * time.Minute) }
-	must(t, s.UpsertLocation(ctx, "stale", timesSquare, true))
+	upsert(t, s, "stale", timesSquare, true)
 	s.now = func() time.Time { return base }
-	must(t, s.UpsertLocation(ctx, "fresh", geo.Point{Lat: 40.7600, Lon: -73.9840}, true))
+	upsert(t, s, "fresh", geo.Point{Lat: 40.7600, Lon: -73.9840}, true)
 
 	got, err := s.Nearby(ctx, timesSquare, 5, 8, 30*time.Second)
 	must(t, err)
@@ -82,7 +82,7 @@ func TestStaleDriversAreSkippedAndEvicted(t *testing.T) {
 func TestClaimIsExclusive(t *testing.T) {
 	s := testRedis(t)
 	ctx := context.Background()
-	must(t, s.UpsertLocation(ctx, "d1", timesSquare, true))
+	upsert(t, s, "d1", timesSquare, true)
 
 	const racers = 32
 	wins := make(chan bool, racers)
@@ -109,7 +109,7 @@ func TestClaimIsExclusive(t *testing.T) {
 func TestRideLifecycle(t *testing.T) {
 	s := testRedis(t)
 	ctx := context.Background()
-	must(t, s.UpsertLocation(ctx, "d1", timesSquare, true))
+	upsert(t, s, "d1", timesSquare, true)
 	created := time.UnixMilli(1_700_000_000_000)
 	ok, err := s.Claim(ctx, Ride{ID: "r1", DriverID: "d1", RiderID: "u1", CreatedAt: created,
 		ETASeconds: 240, ETAP90Seconds: 330, ETASource: "model", ModelVersion: "abc", Pickup: timesSquare})
@@ -159,4 +159,58 @@ func abs(x float64) float64 {
 		return -x
 	}
 	return x
+}
+
+func upsert(t *testing.T, s *Redis, id string, p geo.Point, available bool) {
+	t.Helper()
+	if _, err := s.UpsertLocation(context.Background(), id, p, available); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBusyDriverIsNotReofferedByItsOwnPings(t *testing.T) {
+	s := testRedis(t)
+	ctx := context.Background()
+	upsert(t, s, "d1", timesSquare, true)
+	ok, err := s.Claim(ctx, Ride{ID: "r1", DriverID: "d1", RiderID: "u1", CreatedAt: time.Now(), Pickup: timesSquare})
+	must(t, err)
+	if !ok {
+		t.Fatal("claim failed")
+	}
+	// the driver app keeps saying "available" during the trip
+	ignored, err := s.UpsertLocation(ctx, "d1", geo.Point{Lat: 40.7590, Lon: -73.9845}, true)
+	must(t, err)
+	if !ignored {
+		t.Fatal("ping from a busy driver should be reported as ignored")
+	}
+	if got, _ := s.Nearby(ctx, timesSquare, 5, 8, time.Minute); len(got) != 0 {
+		t.Fatalf("busy driver offered again: %+v", got)
+	}
+	must(t, s.Complete(ctx, "r1", timesSquare))
+	if ignored, _ = s.UpsertLocation(ctx, "d1", timesSquare, true); ignored {
+		t.Fatal("free driver ping should not be ignored")
+	}
+}
+
+func TestIdempotencyKey(t *testing.T) {
+	s := testRedis(t)
+	ctx := context.Background()
+	replay, err := s.BeginIdempotent(ctx, "u1", "k1")
+	if err != nil || replay != nil {
+		t.Fatalf("first use: replay=%q err=%v", replay, err)
+	}
+	if _, err = s.BeginIdempotent(ctx, "u1", "k1"); err != ErrInProgress {
+		t.Fatalf("concurrent retry: want ErrInProgress, got %v", err)
+	}
+	if replay, err = s.BeginIdempotent(ctx, "u2", "k1"); err != nil || replay != nil {
+		t.Fatalf("same key from another rider must be independent: %q %v", replay, err)
+	}
+	must(t, s.FinishIdempotent(ctx, "u1", "k1", []byte(`{"ride_id":"r1"}`)))
+	if replay, err = s.BeginIdempotent(ctx, "u1", "k1"); err != nil || string(replay) != `{"ride_id":"r1"}` {
+		t.Fatalf("retry after finish: replay=%q err=%v", replay, err)
+	}
+	must(t, s.AbortIdempotent(ctx, "u2", "k1"))
+	if replay, err = s.BeginIdempotent(ctx, "u2", "k1"); err != nil || replay != nil {
+		t.Fatalf("after abort the key is free: %q %v", replay, err)
+	}
 }
