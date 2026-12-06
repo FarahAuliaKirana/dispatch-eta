@@ -1,0 +1,76 @@
+name: dispatch-eta
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  eta:
+    build: ./services/eta
+    environment:
+      WORKERS: "${ETA_WORKERS:-4}"
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  matching:
+    build: ./services/matching
+    environment:
+      REDIS_ADDR: redis:6379
+      ETA_URL: http://eta:8000
+      ETA_TIMEOUT: "${ETA_TIMEOUT:-150ms}"
+      FALLBACK_SPEED_KMH: "${FALLBACK_SPEED_KMH:-12.71}"
+      CANDIDATES: "8"
+      SEARCH_RADIUS_KM: "5"
+      DRIVER_MAX_AGE: "30s"
+    ports: ["8080:8080"]
+    depends_on:
+      redis: { condition: service_healthy }
+      eta: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/readyz"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+    depends_on: [matching, eta]
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:-admin}"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/dispatch.json
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+  # Not started by `docker compose up`; run with `docker compose run --rm k6 ...`
+  k6:
+    image: grafana/k6:1.2.0
+    profiles: ["loadtest"]
+    environment:
+      BASE_URL: http://matching:8080
+    volumes:
+      - ./loadtest:/scripts
+    working_dir: /scripts
+    depends_on:
+      matching: { condition: service_healthy }

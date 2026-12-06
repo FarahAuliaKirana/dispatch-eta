@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: matching
+    static_configs:
+      - targets: ["matching:8080"]
+  - job_name: eta
+    static_configs:
+      - targets: ["eta:8000"]

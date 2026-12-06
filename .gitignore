@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+data/
+.env
+.idea/
+.vscode/
+loadtest/results/dashboard-demo.json
