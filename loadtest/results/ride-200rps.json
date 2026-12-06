@@ -1,0 +1,31 @@
+{
+  "tag": "ride-200rps",
+  "config": {
+    "drivers": 4000,
+    "ping_rps": 400,
+    "ride_rps": 200,
+    "duration": "2m"
+  },
+  "ride_ms": {
+    "med": 11.127527,
+    "p(90)": 14.585853,
+    "p(95)": 17.528328,
+    "p(99)": 89.332731,
+    "max": 189.861466,
+    "avg": 13.44991071434524
+  },
+  "ping_ms": {
+    "med": 1.233832,
+    "p(90)": 2.262104,
+    "p(95)": 2.492418,
+    "p(99)": 3.449714,
+    "max": 27.884362,
+    "avg": 1.495879797045894
+  },
+  "eta_source_model": 23528,
+  "eta_source_fallback": 473,
+  "rides_no_driver": 0,
+  "http_req_failed_rate": 0,
+  "dropped_iterations": 0,
+  "thresholds_ok": true
+}

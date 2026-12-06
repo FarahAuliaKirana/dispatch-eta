@@ -1,0 +1,31 @@
+{
+  "tag": "eta-down",
+  "config": {
+    "drivers": 2000,
+    "ping_rps": 300,
+    "ride_rps": 100,
+    "duration": "2m"
+  },
+  "ride_ms": {
+    "med": 2.505395,
+    "p(90)": 3.9122368000000005,
+    "p(95)": 152.93204645,
+    "p(99)": 153.72672459,
+    "max": 176.207334,
+    "avg": 16.511425365249938
+  },
+  "ping_ms": {
+    "med": 1.152642,
+    "p(90)": 1.780474,
+    "p(95)": 1.955986,
+    "p(99)": 2.304422,
+    "max": 12.298756,
+    "avg": 1.261557164550983
+  },
+  "eta_source_model": 0,
+  "eta_source_fallback": 12000,
+  "rides_no_driver": 0,
+  "http_req_failed_rate": 0,
+  "dropped_iterations": 0,
+  "thresholds_ok": true
+}
