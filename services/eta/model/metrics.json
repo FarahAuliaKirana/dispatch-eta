@@ -1,0 +1,107 @@
+{
+  "split": {
+    "train": "2024-01",
+    "validation": "2024-02",
+    "refit": "2024-01..02",
+    "test": "2024-03"
+  },
+  "rows": {
+    "train": 2898770,
+    "validation": 2945226,
+    "test": 3507352
+  },
+  "filters": {
+    "min_s": 60,
+    "max_s": 10800,
+    "max_straight_line_kmh": 100
+  },
+  "search": [
+    {
+      "max_iter": 100,
+      "learning_rate": 0.2,
+      "max_leaf_nodes": 255,
+      "val_mae_s": 203.4,
+      "predict_8_rows_ms": 4.29,
+      "fit_s": 35.5
+    },
+    {
+      "max_iter": 150,
+      "learning_rate": 0.15,
+      "max_leaf_nodes": 255,
+      "val_mae_s": 202.8,
+      "predict_8_rows_ms": 5.77,
+      "fit_s": 50.0
+    },
+    {
+      "max_iter": 300,
+      "learning_rate": 0.1,
+      "max_leaf_nodes": 63,
+      "val_mae_s": 204.5,
+      "predict_8_rows_ms": 10.03,
+      "fit_s": 53.9
+    },
+    {
+      "max_iter": 300,
+      "learning_rate": 0.1,
+      "max_leaf_nodes": 255,
+      "val_mae_s": 202.3,
+      "predict_8_rows_ms": 10.04,
+      "fit_s": 84.9
+    },
+    {
+      "max_iter": 600,
+      "learning_rate": 0.05,
+      "max_leaf_nodes": 255,
+      "val_mae_s": 202.1,
+      "predict_8_rows_ms": 27.72,
+      "fit_s": 176.7
+    }
+  ],
+  "chosen": {
+    "max_iter": 100,
+    "learning_rate": 0.2,
+    "max_leaf_nodes": 255,
+    "val_mae_s": 203.4,
+    "predict_8_rows_ms": 4.29,
+    "fit_s": 35.5
+  },
+  "refit_seconds": 74.7,
+  "heuristic_speed_kmh": 12.71,
+  "test": {
+    "model": {
+      "mae_s": 213.6,
+      "median_ae_s": 138.8,
+      "p90_ae_s": 453.3,
+      "mape_pct": 26.9,
+      "within_2min_pct": 44.4,
+      "n": 3507352
+    },
+    "heuristic": {
+      "mae_s": 453.0,
+      "median_ae_s": 230.2,
+      "p90_ae_s": 1046.3,
+      "mape_pct": 45.6,
+      "within_2min_pct": 29.0,
+      "n": 3507352
+    },
+    "model_cross_zone": {
+      "mae_s": 215.4,
+      "median_ae_s": 141.3,
+      "p90_ae_s": 457.1,
+      "mape_pct": 25.8,
+      "within_2min_pct": 43.7,
+      "n": 3368805
+    },
+    "heuristic_cross_zone": {
+      "mae_s": 459.6,
+      "median_ae_s": 232.0,
+      "p90_ae_s": 1070.8,
+      "mape_pct": 44.5,
+      "within_2min_pct": 29.1,
+      "n": 3368805
+    }
+  },
+  "predict_budget_ms": 5.0,
+  "predict_8_rows_ms": 4.209,
+  "sklearn": "1.6.1"
+}

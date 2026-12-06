@@ -1,0 +1,82 @@
+"""Integration tests: the real model artifact behind the real FastAPI app."""
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+MODEL_DIR = Path(__file__).resolve().parents[1] / "model"
+
+TIMES_SQUARE = {"lat": 40.7580, "lon": -73.9855}
+NEARBY = {"id": "near", "lat": 40.7614, "lon": -73.9776}      # ~0.8 km
+UPTOWN = {"id": "uptown", "lat": 40.8116, "lon": -73.9465}    # ~6.9 km, Harlem
+JFK = {"id": "jfk", "lat": 40.6413, "lon": -73.7781}           # ~21 km
+
+
+@pytest.fixture(scope="module")
+def client():
+    with TestClient(create_app(str(MODEL_DIR))) as c:
+        yield c
+
+
+def batch(client, candidates, pickup=TIMES_SQUARE, **extra):
+    return client.post("/v1/eta/batch", json={"pickup": pickup, "candidates": candidates, **extra})
+
+
+def test_healthz_reports_model_version(client):
+    r = client.get("/healthz")
+    assert r.status_code == 200
+    assert len(r.json()["model_version"]) == 12
+
+
+def test_batch_returns_one_eta_per_candidate_in_order(client):
+    r = batch(client, [JFK, NEARBY, UPTOWN], departure_time="2024-03-12T08:30:00")
+    assert r.status_code == 200
+    body = r.json()
+    assert [e["id"] for e in body["etas"]] == ["jfk", "near", "uptown"]
+    assert body["pickup_zone"] in range(1, 264)
+    secs = {e["id"]: e["eta_seconds"] for e in body["etas"]}
+    assert all(60 <= s <= 3 * 3600 for s in secs.values())
+    # monotone in distance for these three well-separated points
+    assert secs["near"] < secs["uptown"] < secs["jfk"]
+
+
+def test_rush_hour_is_slower_than_early_morning(client):
+    rush = batch(client, [UPTOWN], departure_time="2024-03-12T17:30:00").json()["etas"][0]["eta_seconds"]
+    night = batch(client, [UPTOWN], departure_time="2024-03-12T04:00:00").json()["etas"][0]["eta_seconds"]
+    assert rush > night
+
+
+def test_timezone_aware_departure_is_converted_to_nyc(client):
+    utc = batch(client, [UPTOWN], departure_time="2024-03-12T21:30:00Z").json()
+    local = batch(client, [UPTOWN], departure_time="2024-03-12T17:30:00").json()
+    assert utc["etas"][0]["eta_seconds"] == local["etas"][0]["eta_seconds"]
+
+
+def test_out_of_coverage_is_422(client):
+    r = batch(client, [{"id": "jakarta", "lat": -6.2, "lon": 106.8}])
+    assert r.status_code == 422
+    assert "nearest zone" in r.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"pickup": TIMES_SQUARE, "candidates": []},
+        {"pickup": {"lat": 100, "lon": 0}, "candidates": [NEARBY]},
+        {"pickup": TIMES_SQUARE, "candidates": [{"id": "x", "lat": 40.7}]},
+        {"pickup": TIMES_SQUARE, "candidates": [NEARBY] * 51},
+    ],
+)
+def test_invalid_requests_are_rejected(client, payload):
+    assert client.post("/v1/eta/batch", json=payload).status_code == 422
+
+
+def test_metrics_exposed(client):
+    batch(client, [NEARBY])
+    text = client.get("/metrics").text
+    assert "eta_http_request_duration_seconds_bucket" in text
+    assert 'route="/v1/eta/batch"' in text
+    assert "eta_inference_duration_seconds" in text
