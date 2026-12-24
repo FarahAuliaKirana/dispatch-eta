@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>if (location.hostname === '127.0.0.1') location.hostname = 'localhost'; // see rideHost() in app.js</script>
 <title>dispatch-eta: live dispatch over Manhattan</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,7 +15,7 @@
 <div id="map" role="application" aria-label="Map of Midtown Manhattan. Click a street to be picked up there."></div>
 
 <section id="ride" data-s="" aria-label="Your ride">
-  <div class="brand"><i class="checker" aria-hidden="true"></i><h1>dispatch-eta</h1><span id="status" class="status">Ready</span></div>
+  <div class="brand"><i class="checker" aria-hidden="true"></i><h1>dispatch-eta</h1><span id="status" class="status">Ready</span><button id="help" aria-label="Show the guide" title="Show the guide">?</button></div>
   <div id="cab" class="title" aria-live="polite" aria-atomic="true">Where are you?</div>
   <p id="detail">Tap the map to drop your pickup pin, or start from here:</p>
 
@@ -48,11 +49,30 @@
   <div class="stats">
     <div><b id="free">0</b><span>free cabs</span></div>
     <div><b id="waiting">0</b><span>waiting</span></div>
-    <div><b id="mode">Instant</b><span>matching</span></div>
+    <div><b id="mode">Instant</b><span>last match</span></div>
   </div>
-  <button id="shortage" aria-pressed="false">Start a cab shortage</button>
+  <button id="rush">Simulate rush hour</button>
+  <div id="scene" hidden>
+    <ol id="steps">
+      <li>Most cabs go off duty</li>
+      <li>12 riders ask for a cab at once</li>
+      <li>8 cabs return. Requests are collected for up to 5 s, then matched together</li>
+      <li>4 riders wait until a cab is free again</li>
+    </ol>
+    <p id="result" aria-live="polite"></p>
+  </div>
   <ul id="log" aria-label="Latest events"></ul>
 </section>
+
+<ul id="legend" aria-label="Map legend">
+  <li><i class="k free"></i>Free cab</li><li><i class="k busy"></i>Has a rider</li><li><i class="k off"></i>Off duty</li><li><i class="k other"></i>Other rider</li>
+</ul>
+
+<div id="guide" role="dialog" aria-labelledby="guideTitle" aria-describedby="guideText" hidden>
+  <b id="guideTitle"></b>
+  <p id="guideText"></p>
+  <div><button id="guideNext"></button><button id="guideSkip"></button></div>
+</div>
 
 <div id="down" hidden>The matching service is not answering. Start it with <code>docker compose up -d</code>, this page reconnects by itself.</div>
 
@@ -60,6 +80,7 @@
 <script src="https://unpkg.com/three@0.149.0/build/three.min.js"></script>
 <script src="traffic.js"></script>
 <script src="cars.js"></script>
+<script src="guide.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

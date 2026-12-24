@@ -504,21 +504,26 @@ Open http://localhost:8088 once the stack is up. 70 simulated cabs drive the
 real streets of Midtown Manhattan and report their position to the matching
 service.
 
+A guide walks new visitors through it; the **?** button brings it back.
+
 - **Request a ride:** click the map, or pick one of the three places. The card
   shows the assigned cab and its pickup time, and "Why this cab?" lists the
-  cabs it was compared to.
+  cabs it was compared to. Yellow cabs are free, grey ones already have a
+  rider, and faded ones are off duty.
 - **Cab says no** has the driver turn the ride down, so the matcher asks the
   next one. **Cancel ride** frees the cab.
-- **Start a cab shortage** takes the cabs off duty while riders keep coming,
-  then lets 8 return, so riders are matched together in 5 s batches.
+- **Simulate rush hour** has 12 riders ask at once while only 8 cabs work. The
+  page walks through the steps: requests are collected for up to 5 s and matched
+  together, and the riders left over get a cab once one is free again. It takes
+  about a minute and ends by itself.
 - **Fallback:** run `docker compose stop eta` and request a ride. The card says
   that the ETA model is down. `docker compose start eta` brings it back.
 
 Cabs drive about 5x faster than real ones, so pickup times on the card are
 predictions and not the seconds you wait. The demo never reports arrivals, so
-it does not affect the online ETA metrics. Keep it open in one tab only: every
-tab adds its own cabs to the same service. The base map and libraries load from
-the internet.
+it does not affect the online ETA metrics. Only the newest open page runs,
+because all pages share one matching service. The base map and libraries load
+from the internet.
 
 The streets are © OpenStreetMap contributors, under the
 [ODbL](https://opendatacommons.org/licenses/odbl/).
