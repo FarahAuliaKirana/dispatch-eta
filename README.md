@@ -10,6 +10,11 @@ Every number below comes from a real run on one laptop, recorded in
 [`services/eta/model/metrics.json`](services/eta/model/metrics.json) and
 [`loadtest/results/`](loadtest/results/).
 
+![Map demo: a cab on its way to the pickup, with the cabs it was compared to](docs/demo.jpg)
+
+*The [map demo](#map-demo). Cabs and other riders are simulated in the page;
+the matches and the pickup times come from the running services.*
+
 ![Grafana dashboard during a load test](docs/grafana.jpg)
 
 *The provisioned Grafana dashboard during a 100 rides/s run. Its p95 comes
@@ -467,6 +472,7 @@ If port 8000 is taken, set `ETA_PORT`, e.g. `ETA_PORT=8001 docker compose up -d`
 
 | URL | What |
 |---|---|
+| http://localhost:8088 | [map demo](#map-demo) (`DEMO_PORT` changes the port) |
 | http://localhost:8080 | matching API (`/v1/rides`, `/v1/drivers/{id}/location`, `/metrics`) |
 | http://localhost:8000/docs | ETA service OpenAPI |
 | http://localhost:3000 | Grafana, opens on the dispatch dashboard (anonymous view) |
@@ -491,6 +497,33 @@ docker compose stop eta && docker compose run --no-deps --rm -e TAG=eta-down k6 
 
 Run `redis-cli FLUSHALL` between load tests so that each one starts with only
 its own drivers.
+
+### Map demo
+
+Open http://localhost:8088 once the stack is up. 70 simulated cabs drive the
+real streets of Midtown Manhattan and report their position to the matching
+service.
+
+- **Request a ride:** click the map, or pick one of the three places. The card
+  shows the assigned cab and its pickup time, and "Why this cab?" lists the
+  cabs it was compared to.
+- **Cab says no** has the driver turn the ride down, so the matcher asks the
+  next one. **Cancel ride** frees the cab.
+- **Start a cab shortage** takes the cabs off duty while riders keep coming,
+  then lets 8 return, so riders are matched together in 5 s batches.
+- **Fallback:** run `docker compose stop eta` and request a ride. The card says
+  that the ETA model is down. `docker compose start eta` brings it back.
+
+Cabs drive about 5x faster than real ones, so pickup times on the card are
+predictions and not the seconds you wait. The demo never reports arrivals, so
+it does not affect the online ETA metrics. Keep it open in one tab only: every
+tab adds its own cabs to the same service. The base map and libraries load from
+the internet.
+
+The streets are © OpenStreetMap contributors, under the
+[ODbL](https://opendatacommons.org/licenses/odbl/).
+[`tools/build_streets.py`](tools/build_streets.py) builds
+`demo/streets.json` from an Overpass export.
 
 ### Tests
 
@@ -537,5 +570,6 @@ services/matching/   Go: cmd/matching, internal/{api,matching,eta,store,geo,metr
 services/eta/        FastAPI app/, training/, model/ (artifact + metrics), tests/
 deploy/              Prometheus scrape config, Grafana datasource + dashboard
 loadtest/            k6 scripts and recorded results
-tools/               candidate probe and dispatch simulation
+demo/                map demo: static page, street graph, nginx proxy
+tools/               candidate probe, dispatch simulation, street graph builder
 ```

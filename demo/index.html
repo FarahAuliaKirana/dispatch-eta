@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dispatch-eta: live dispatch over Manhattan</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+<link href="style.css" rel="stylesheet">
+</head>
+<body>
+<div id="map" role="application" aria-label="Map of Midtown Manhattan. Click a street to be picked up there."></div>
+
+<section id="ride" data-s="" aria-label="Your ride">
+  <div class="brand"><i class="checker" aria-hidden="true"></i><h1>dispatch-eta</h1><span id="status" class="status">Ready</span></div>
+  <div id="cab" class="title" aria-live="polite" aria-atomic="true">Where are you?</div>
+  <p id="detail">Tap the map to drop your pickup pin, or start from here:</p>
+
+  <div id="places">
+    <button data-p="40.7580,-73.9855"><b>Times Square</b><span>Broadway &amp; 7th Ave</span></button>
+    <button data-p="40.7527,-73.9780"><b>Grand Central</b><span>42nd St &amp; Park Ave</span></button>
+    <button data-p="40.7506,-73.9925"><b>Penn Station</b><span>7th Ave &amp; 32nd St</span></button>
+  </div>
+
+  <div id="progress"><i></i></div>
+
+  <div id="driver">
+    <svg viewBox="0 0 92 40" aria-hidden="true"><ellipse cx="46" cy="35" rx="40" ry="3" fill="#000" opacity=".12"/><path d="M5 30v-9c0-3 2-5 5-5l13-2 10-8c2-1 4-2 7-2h15c3 0 5 1 7 3l8 8 12 2c4 1 6 3 6 7v6c0 1-1 2-2 2H7c-1 0-2-1-2-2z" fill="#ffc61a"/><path d="M29 14l8-6c1-1 2-1 4-1h4v7zM49 7h6c2 0 3 0 4 1l6 6H49z" fill="#17191f"/><path d="M30 20h4v3h-4zm8 0h4v3h-4zm8 0h4v3h-4zm8 0h4v3h-4zM34 23h4v3h-4zm8 0h4v3h-4zm8 0h4v3h-4z" fill="#17191f"/><rect x="42" y="0" width="11" height="4" rx="1" fill="#17191f"/><g fill="#17191f"><circle cx="21" cy="31" r="6.5"/><circle cx="71" cy="31" r="6.5"/></g><g fill="#cfd3da"><circle cx="21" cy="31" r="2.6"/><circle cx="71" cy="31" r="2.6"/></g></svg>
+    <div><b>Yellow cab</b><span id="source"></span></div>
+    <span id="plateNo" class="plate"></span>
+  </div>
+
+  <details id="why" open>
+    <summary>Why this cab?</summary>
+    <p id="reason"></p>
+    <ol id="cands" aria-label="Cabs considered, by predicted pickup time"></ol>
+  </details>
+
+  <div id="actions" hidden>
+    <button id="reject">Cab says no</button>
+    <button id="cancel">Cancel ride</button>
+  </div>
+</section>
+
+<section id="city" aria-label="City">
+  <div class="stats">
+    <div><b id="free">0</b><span>free cabs</span></div>
+    <div><b id="waiting">0</b><span>waiting</span></div>
+    <div><b id="mode">Instant</b><span>matching</span></div>
+  </div>
+  <button id="shortage" aria-pressed="false">Start a cab shortage</button>
+  <ul id="log" aria-label="Latest events"></ul>
+</section>
+
+<div id="down" hidden>The matching service is not answering. Start it with <code>docker compose up -d</code>, this page reconnects by itself.</div>
+
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/three@0.149.0/build/three.min.js"></script>
+<script src="traffic.js"></script>
+<script src="cars.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

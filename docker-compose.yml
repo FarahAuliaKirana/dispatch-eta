@@ -67,6 +67,15 @@ services:
     ports: ["3000:3000"]
     depends_on: [prometheus]
 
+  # map demo: static page plus a proxy to the two services
+  demo:
+    image: nginx:1.29-alpine
+    volumes:
+      - ./demo:/usr/share/nginx/html:ro
+      - ./demo/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports: ["${DEMO_PORT:-8088}:80"]
+    depends_on: [matching, eta]
+
   # Not started by `docker compose up`; run with `docker compose run --rm k6 ...`
   k6:
     image: grafana/k6:1.2.0

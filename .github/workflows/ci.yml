@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: build and start the stack
-        run: docker compose up -d --build --wait redis eta matching
+        run: docker compose up -d --build --wait redis eta matching demo
       - name: end-to-end smoke test
         run: |
           set -euo pipefail
@@ -68,6 +68,11 @@ jobs:
             -d '{"rider_id":"ci","pickup":{"lat":40.7580,"lon":-73.9855}}')
           echo "$ride"
           echo "$ride" | grep -q '"eta_source":"model"'
+          # the map demo serves its page and reaches both services
+          curl -fsS localhost:8088/ | grep -q traffic.js
+          curl -fsS localhost:8088/api/healthz
+          curl -fsS -X POST localhost:8088/eta/batch -H 'Content-Type: application/json' \
+            -d '{"pickup":{"lat":40.758,"lon":-73.9855},"candidates":[{"id":"a","lat":40.76,"lon":-73.98}]}' | grep -q eta_seconds
           docker compose stop eta
           ride=$(curl -fsS -X POST localhost:8080/v1/rides -H 'Content-Type: application/json' \
             -d '{"rider_id":"ci","pickup":{"lat":40.7580,"lon":-73.9855}}')

@@ -1,0 +1,460 @@
+// Cabs, their positions (traffic.js) and the other riders are simulated. Every match,
+// ETA, batch, rejection and cancellation comes from the running services.
+const CABS = 70, SHORTAGE_CABS = 8, SHORTAGE_RIDERS = 12, PING_MS = 2500;
+const CITY_RIDER_MS = 3500;        // one other rider about this often
+const PATIENCE_MS = 60000;         // a rider gives up after this long
+const TIMES_SQUARE = { lat: 40.758, lon: -73.9855 };
+
+const $ = (id) => document.getElementById(id);
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+const session = Math.random().toString(36).slice(2, 7);
+
+// A ride request can stay open for 5 s, and browsers allow 6 connections per
+// host. Waiting riders would block each other and the cabs' pings, so on
+// localhost ride requests are spread over r0..r5.localhost (all this machine).
+let turn = 0;
+const rideHost = () => (location.hostname === 'localhost' ? `//r${turn++ % 6}.localhost:${location.port || 80}/` : '');
+
+async function api(path, body, method = 'POST') {
+  // no JSON content type: it would cost a CORS preflight on the other hosts
+  const res = await fetch(`${path === 'rides' ? rideHost() : ''}api/v1/${path}`, method === 'GET' ? {} : {
+    method, body: JSON.stringify(body || {}),
+  });
+  $('down').hidden = res.status < 500;
+  return { status: res.status, body: res.status === 204 ? null : await res.json().catch(() => null) };
+}
+const call = (...a) => api(...a).catch(() => { $('down').hidden = false; return { status: 0, body: null }; });
+
+function log(text, kind = '') {
+  const li = document.createElement('li');
+  li.textContent = text;
+  li.className = kind;
+  $('log').prepend(li);
+  while ($('log').children.length > 5) $('log').lastChild.remove();
+}
+
+// ---- cabs
+const cabs = new Map();
+const medallion = () => `${1 + Math.floor(Math.random() * 9)}${pick('ABCDEFGHJKLMNPVWXY')}${10 + Math.floor(Math.random() * 90)}`;
+
+// A street corner with nobody near it.
+function freeSpot() {
+  const others = [...cabs.values()].filter((c) => !c.off);
+  for (let i = 0; ; i++) {
+    const n = Math.floor(Math.random() * nodes.length);
+    if (i > 200 || roomAt(nodes[n].x, nodes[n].y, others)) return n;
+  }
+}
+
+function addCab() {
+  let name = medallion();
+  while (cabs.has(`${session}-${name}`)) name = medallion();
+  const c = { id: `${session}-${name}`, name, busy: false, off: false, shown: 1 };
+  spawn(c, freeSpot());
+  cabs.set(c.id, c);
+}
+
+function ping(c) {
+  c.sent = { lat: c.lat, lon: c.lon }; // where the matcher believes this cab is
+  return call(`drivers/${c.id}/location`, { ...c.sent, available: !c.off });
+}
+
+const tone = (c) => (mine && mine.cab === c ? 'mine' : c.busy ? 'busy' : 'free');
+
+// ---- riders
+const riders = new Set();
+let mine = null;
+
+const PIN = '<span></span><svg viewBox="0 0 38 48"><path d="M19 47C15 38 3 31 3 18a16 16 0 0 1 32 0c0 13-12 20-16 29z" fill="#17191f"/><circle cx="19" cy="18" r="7" fill="#ffc61a"/></svg>';
+
+// Riders stand on a street, so their cab can drive right up to them.
+function addRider(at, you) {
+  const node = nearestNode(at), p = { lat: nodes[node].lat, lon: nodes[node].lon }, el = document.createElement('div');
+  el.className = you ? 'pin wait' : 'rider wait';
+  if (you) { el.innerHTML = PIN; el.firstChild.textContent = 'Pickup'; }
+  const r = { name: `${session}-r${Math.random().toString(36).slice(2, 8)}`, you, p, node, el, waiting: true, over: false, no: new Set() };
+  r.marker = new maplibregl.Marker({ element: el, anchor: you ? 'bottom' : 'center' }).setLngLat([p.lon, p.lat]).addTo(map);
+  riders.add(r);
+  return r;
+}
+function removeRider(r) { r.over = true; r.waiting = false; r.marker.remove(); riders.delete(r); }
+
+// An assigned driver id can belong to a tab that was just closed. Nobody drives
+// that cab, so it says no, and the matcher finds the next one.
+async function cabFor(ride) {
+  for (let i = 0; i < 20; i++) {
+    if (!ride.driver_id) return null;
+    if (cabs.has(ride.driver_id)) return cabs.get(ride.driver_id);
+    await call(`rides/${ride.ride_id}/reject`, { driver_id: ride.driver_id });
+    const now = await call(`rides/${ride.ride_id}`, null, 'GET');
+    if (now.status !== 200) return null;
+    Object.assign(ride, { driver_id: undefined }, now.body);
+  }
+  return null;
+}
+
+// Asks until a cab is found, the rider gives up, or cancels.
+async function request(r) {
+  const until = Date.now() + PATIENCE_MS;
+  while (!r.over && Date.now() < until) {
+    r.seen = freeNow();
+    const res = await call('rides', { rider_id: r.name, pickup: r.p });
+    if (res.status === 201) {
+      const cab = await cabFor(res.body);
+      if (cab) {
+        if (r.over) { call(`rides/${res.body.ride_id}/cancel`); return null; }
+        return { ...res.body, cab };
+      }
+    }
+    if (res.status === 201 || res.status === 404) await wait(800 + Math.random() * 800); else await wait(3000);
+  }
+  return null;
+}
+
+async function trip(r, ride) {
+  const { cab } = ride;
+  r.waiting = false; r.ride = ride; r.cab = cab;
+  r.el.classList.remove('wait');
+  cab.busy = true;
+  drawLines();
+  const arrived = send(cab, r.node);
+  r.metres = Math.max(metresLeft(cab), 1);
+  if (r.you) frameRide(r);
+  await arrived;
+  if (r.over || r.cab !== cab) return;
+  finish(r);
+  cab.pause = 1.5; // the rider gets in
+  await send(cab, nearestNode(jitter(cab, shortage ? 500 : 900)));
+  await call(`rides/${ride.ride_id}/complete`, { lat: cab.lat, lon: cab.lon });
+  cab.busy = false;
+}
+
+function finish(r) {
+  removeRider(r);
+  if (r.you && mine === r) {
+    mine = null;
+    $('cands').textContent = '';
+    show('Picked up', '', 'Your cab is here', `You are on your way with ${r.cab.name}. Tap the map to ride again, or start from here:`);
+    buttons(false);
+    log(`You: picked up by ${r.cab.name}`, 'you');
+  }
+  drawLines();
+}
+
+async function cityRider(p) {
+  const r = addRider(p || { ...pick(nodes) }, false);
+  const ride = await request(r);
+  if (!ride) { if (!r.over) { removeRider(r); log('A rider gave up'); } return; }
+  if (ride.batched) batchSeen(ride);
+  trip(r, ride);
+}
+
+// ---- your ride
+function show(status, s, title, detail) {
+  $('ride').dataset.s = s;
+  $('status').textContent = status;
+  $('cab').textContent = title; $('detail').textContent = detail;
+}
+const minutes = (s) => (s < 45 ? 'Arriving now' : `${Math.round(s / 60)} min`);
+const metresLeft = (c) => (c.path ? [c.to, ...c.path].reduce((m, n, i, all) => m + (i ? metres(nodes[all[i - 1]], nodes[n]) : metres(c, nodes[n])), 0) : 0);
+
+// Counts the predicted pickup time down with the distance the cab still has.
+function countdown() {
+  const r = mine;
+  if (!r || !r.cab || !r.cab.path) return;
+  const part = Math.min(1, metresLeft(r.cab) / r.metres), left = r.ride.eta_seconds * part;
+  $('cab').textContent = left < 45 ? 'Your cab is arriving' : `Pickup in ${minutes(left)}`;
+  r.el.firstChild.textContent = minutes(left);
+  $('progress').firstChild.style.width = `${100 * (1 - part)}%`;
+}
+
+// Brings the cab and the pickup into the part of the map the panels leave free.
+function frameRide(r) {
+  const phone = innerWidth <= 760, c = r.cab;
+  map.fitBounds(new maplibregl.LngLatBounds([c.lon, c.lat], [c.lon, c.lat]).extend([r.p.lon, r.p.lat]), {
+    bearing: map.getBearing(), pitch: map.getPitch(), maxZoom: 16, duration: 900,
+    padding: phone ? { top: 170, bottom: Math.round(innerHeight * 0.55), left: 75, right: 75 } : { top: 130, bottom: 90, left: 450, right: innerWidth > 1000 ? 350 : 60 },
+  });
+}
+function buttons(on, canReject = false) { $('actions').hidden = !on; $('reject').hidden = !canReject; }
+
+// What the matcher had to choose from: the nearest free cabs, scored by the
+// same model. The matcher decides on its own; this list only explains it.
+// It uses the cabs as they were when the ride was requested (freeNow below).
+const freeNow = () => new Map([...cabs.values()].filter((c) => !c.busy && !c.off).map((c) => [c, c.sent]));
+
+async function explain(r, cab, eta) {
+  const seen = r.ride.batched ? freeNow() : r.seen; // a batch is decided at its end
+  const at = (c) => seen.get(c) || c.sent;
+  const near = [...cabs.values()].filter((c) => (seen.has(c) && !c.busy) || c === cab || r.no.has(c)) // busy by now: another rider got it
+    .map((c) => ({ c, m: metres(at(c), r.p) })).sort((a, b) => a.m - b.m).slice(0, 8);
+  if (!near.some((n) => n.c === cab)) near.push({ c: cab, m: metres(at(cab), r.p) });
+  const candidates = near.map(({ c }) => ({ id: c.id, ...at(c) }));
+  let etas = null;
+  try {
+    const res = await fetch('eta/batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pickup: r.p, candidates }) });
+    if (res.ok) etas = (await res.json()).etas;
+  } catch { /* the model is down; the matcher fell back too */ }
+  if (mine !== r || r.cab !== cab) return;
+  $('cands').textContent = '';
+  if (!etas) return;
+  const rows = near.map((n, i) => ({ ...n, s: n.c === cab ? eta : etas[i].eta_seconds })).sort((a, b) => a.s - b.s).slice(0, 8);
+  const max = Math.max(...rows.map((x) => x.s));
+  for (const x of rows) {
+    const li = document.createElement('li');
+    li.className = x.c === cab ? 'won' : r.no.has(x.c) ? 'no' : '';
+    const [a, b, c, d] = ['span', 'span', 'span', 'span'].map((t) => li.appendChild(document.createElement(t)));
+    a.textContent = x.c.name;
+    b.appendChild(document.createElement('i')).style.width = `${(100 * x.s) / max}%`;
+    c.textContent = mmss(x.s);
+    d.textContent = x.m < 1000 ? `${Math.round(x.m)} m` : `${(x.m / 1000).toFixed(1)} km`;
+    $('cands').appendChild(li);
+  }
+  const closer = near.filter((n) => n.c !== cab && !r.no.has(n.c) && n.m < metres(at(cab), r.p)).length;
+  $('reason').textContent = r.ride.batched ? 'Cabs are scarce, so waiting riders were matched together for the lowest total wait.'
+    : closer === 0 ? 'It is the nearest free cab and gets here first.'
+      : `It gets here first. ${closer === 1 ? 'One cab was nearer, but slower' : `${closer} cabs were nearer, but slower`}.`;
+}
+
+function assigned(r, ride) {
+  show('On the way', 'assigned', `Pickup in ${minutes(ride.eta_seconds)}`,
+    ride.eta_p90_seconds ? `9 out of 10 times within ${minutes(ride.eta_p90_seconds)}` : 'Estimated from distance only');
+  $('plateNo').textContent = ride.cab.name;
+  $('source').textContent = ride.eta_source === 'model' ? 'ETA from the model' : 'ETA model is down';
+  $('reason').textContent = '';
+  buttons(true, true);
+}
+
+async function hail(p) {
+  if (metres(nodes[nearestNode(p)], p) > 250) { $('detail').textContent = 'No streets there. Pick a spot in Midtown.'; return; }
+  if (mine) await cancelMine(false);
+  const r = mine = addRider(p, true);
+  $('cands').textContent = '';
+  show('Looking', 'waiting', 'Finding your cab', shortage ? 'More riders than free cabs. The matcher waits up to 5 seconds and assigns everyone together.' : 'Comparing the free cabs around you.');
+  buttons(true);
+  const ride = await request(r);
+  if (r.over) return;
+  if (!ride) {
+    removeRider(r); mine = null;
+    show('No cab', 'failed', 'No cab found', 'Nobody was free within a minute. Try again, or end the shortage.');
+    buttons(false);
+    log('You: no cab found', 'you');
+    return;
+  }
+  log(`You: cab ${ride.cab.name}, ${mmss(ride.eta_seconds)} away`, 'you');
+  if (ride.batched) batchSeen(ride);
+  assigned(r, ride);
+  trip(r, ride);
+  explain(r, ride.cab, ride.eta_seconds);
+}
+
+async function cancelMine(tell = true) {
+  const r = mine;
+  if (!r) return;
+  mine = null;
+  removeRider(r);
+  if (r.ride) {
+    await call(`rides/${r.ride.ride_id}/cancel`);
+    await release(r.cab);
+  }
+  drawLines();
+  if (!tell) return;
+  $('cands').textContent = '';
+  show('Cancelled', '', 'Ride cancelled', (r.cab ? `Cab ${r.cab.name} is free again.` : 'You left the queue.') + ' Tap the map to try again, or start from here:');
+  buttons(false);
+  log('You: cancelled', 'you');
+}
+
+// A freed cab is matchable again from its next ping, so wait for that ping
+// before treating it as free.
+async function release(c) { stopCab(c); await ping(c); c.busy = false; }
+
+async function rejectMine() {
+  const r = mine;
+  if (!r || !r.ride || r.asking) return;
+  r.asking = true;
+  const old = r.cab;
+  r.seen = freeNow();
+  const res = await call(`rides/${r.ride.ride_id}/reject`, { driver_id: old.id });
+  const now = await call(`rides/${r.ride.ride_id}`, null, 'GET');
+  r.asking = false;
+  if (mine !== r || res.status !== 204 || now.status !== 200) return;
+  r.no.add(old);
+  r.cab = null;
+  await release(old);
+  const cab = await cabFor(now.body);
+  if (mine !== r) return;
+  log(`${old.name} said no${cab ? `, ${cab.name} takes it` : ''}`, 'you');
+  if (!cab) {
+    removeRider(r); mine = null; drawLines();
+    $('cands').textContent = '';
+    show('No cab', 'failed', 'Nobody left to ask', 'Every free cab in range said no or is taken.');
+    buttons(false);
+    return;
+  }
+  const ride = { ...now.body, cab };
+  assigned(r, ride);
+  trip(r, ride);
+  explain(r, cab, ride.eta_seconds);
+}
+
+// ---- shortage
+let shortage = false, batchSize = 0, batchTimer = null;
+function batchSeen() { // riders of one batch are answered within a moment of each other
+  batchSize++;
+  clearTimeout(batchTimer);
+  batchTimer = setTimeout(() => { log(`Batch closed: ${batchSize} ${batchSize === 1 ? 'rider' : 'riders'} matched at once`, 'batch'); batchSize = 0; }, 400);
+}
+
+function setDuty(c, on) {
+  if (c.off === !on) return;
+  if (on && !roomAt(c.x, c.y, [...cabs.values()].filter((o) => o !== c && !o.off))) spawn(c, freeSpot());
+  c.off = !on; ping(c);
+}
+
+// Everyone goes off duty, riders pile up, then a few cabs return before the
+// first batch closes, so it has something to share out.
+function setShortage(on) {
+  shortage = on;
+  $('shortage').setAttribute('aria-pressed', on);
+  $('shortage').textContent = on ? 'End the shortage' : 'Start a cab shortage';
+  const idle = [...cabs.values()].filter((c) => !c.busy);
+  for (const c of idle) setDuty(c, !on);
+  if (!on) { log('All cabs are back on duty'); return; }
+  log('Cabs went off duty, riders pile up', 'batch');
+  for (let i = 0; i < SHORTAGE_RIDERS; i++) {
+    setTimeout(() => shortage && cityRider(jitter(TIMES_SQUARE, 900)), 300 + i * 60);
+  }
+  setTimeout(() => {
+    if (!shortage) return;
+    const back = idle.filter((c) => c.off).sort((a, b) => metres(a, TIMES_SQUARE) - metres(b, TIMES_SQUARE));
+    for (let i = 0; i < SHORTAGE_CABS; i++) { const c = back[i * 2]; if (c) setDuty(c, true); }
+    log(`${SHORTAGE_CABS} cabs return`, 'batch');
+  }, 3200);
+}
+const jitter = (p, m) => nodes[nearestNode({ lat: p.lat + (Math.random() - 0.5) * 2 * m / KY, lon: p.lon + (Math.random() - 0.5) * 2 * m / KX })];
+
+// ---- map
+const map = new maplibregl.Map({
+  container: 'map', style: 'https://tiles.openfreemap.org/styles/dark', center: [-73.9868, 40.7552], zoom: 15, bearing: 29, pitch: 40,
+  attributionControl: { compact: true }, maxBounds: [[-74.06, 40.70], [-73.91, 40.81]],
+});
+
+function drawLines() {
+  const src = map.getSource('lines');
+  if (!src) return;
+  const f = [];
+  for (const r of riders) {
+    const c = r.cab;
+    if (!c || !c.path) continue;
+    f.push({ type: 'Feature', properties: { you: !!r.you }, geometry: { type: 'LineString',
+      coordinates: [[c.lon, c.lat], ...[c.to, ...c.path].map((n) => [nodes[n].lon, nodes[n].lat])] } });
+  }
+  src.setData({ type: 'FeatureCollection', features: f });
+}
+
+function stats() {
+  let free = 0;
+  for (const c of cabs.values()) if (!c.busy && !c.off) free++;
+  const waiting = [...riders].filter((r) => r.waiting).length;
+  $('free').textContent = free;
+  $('waiting').textContent = waiting;
+  const held = waiting > free;
+  $('mode').textContent = held ? '5 s batch' : 'Instant';
+}
+
+const plateEl = document.createElement('div');
+plateEl.className = 'plate';
+const plate = new maplibregl.Marker({ element: plateEl, anchor: 'bottom', offset: [0, -20] });
+let last = 0, tick = 0;
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.25);
+  last = now;
+  const driving = [...cabs.values()].filter((c) => !c.off), steps = Math.ceil(dt * 30);
+  for (let i = 0; i < steps; i++) driveAll(driving, dt / steps);
+  for (const c of cabs.values()) c.shown = Math.max(0, Math.min(1, c.shown + (c.off ? -dt : dt) * 3));
+  const cab = mine && mine.cab;
+  if (cab) plate.setLngLat([cab.draw.lon, cab.draw.lat]).addTo(map).getElement().textContent = cab.name; else plate.remove();
+  map.triggerRepaint();
+  if (++tick % 4 === 0) { drawLines(); stats(); countdown(); }
+  requestAnimationFrame(frame);
+}
+
+const LAND = '#eef0ec', ROAD = '#ffffff', EDGE = '#cfd4d9';
+const roadWidth = (z13, z15, z17, more = 0) => ['interpolate', ['exponential', 1.6], ['zoom'], 13, z13 + more, 15, z15 + more, 17, z17 + more];
+
+// Repaints the base style as a light street map.
+function paintCity() {
+  const set = (id, prop, v) => map.getLayer(id) && map.setPaintProperty(id, prop, v);
+  set('background', 'background-color', LAND);
+  for (const id of ['landuse_residential', 'landcover_ice_shelf', 'landcover_glacier', 'road_area_pier']) set(id, 'fill-color', LAND);
+  set('road_pier', 'line-color', LAND);
+  set('water', 'fill-color', '#a8d4ec'); set('waterway', 'line-color', '#a8d4ec');
+  for (const id of ['landuse_park', 'landcover_wood']) { set(id, 'fill-color', '#c9e7bd'); set(id, 'fill-opacity', 1); }
+  set('building', 'fill-color', '#e0e3e2'); set('building', 'fill-outline-color', '#d3d7d7'); set('building', 'fill-opacity', 1);
+  for (const l of map.getStyle().layers) {
+    if (/^railway|^road_oneway|^highway_path|_subtle$/.test(l.id)) map.setLayoutProperty(l.id, 'visibility', 'none');
+    else if (/^highway_(minor|major|motorway)/.test(l.id)) {
+      map.setPaintProperty(l.id, 'line-color', /casing/.test(l.id) ? EDGE : ROAD);
+      map.setPaintProperty(l.id, 'line-opacity', 1);
+      const modern = JSON.stringify(l.filter || '').includes('"get"'); // the style mixes both filter syntaxes
+      map.setFilter(l.id, ['all', ...(l.filter ? [l.filter] : []), ['!=', modern ? ['get', 'brunnel'] : 'brunnel', 'tunnel']]);
+    } else if (/^(highway_name|place_)/.test(l.id)) {
+      map.setPaintProperty(l.id, 'text-color', /place/.test(l.id) ? '#5d6673' : '#7d8591');
+      map.setPaintProperty(l.id, 'text-halo-color', '#ffffff');
+      map.setPaintProperty(l.id, 'text-halo-width', 1.5);
+    }
+  }
+  map.setLayerZoomRange('highway_name_other', 14.5, 24);
+  const { source } = map.getLayer('building');
+  map.addLayer({ id: 'lawns', type: 'fill', source, 'source-layer': 'landcover', filter: ['in', ['get', 'class'], ['literal', ['grass', 'wood']]], paint: { 'fill-color': '#c9e7bd' } }, 'building');
+  map.addLayer({ id: 'parks', type: 'fill', source, 'source-layer': 'park', paint: { 'fill-color': '#c9e7bd' } }, 'lawns');
+}
+
+// The streets come from the same data the cabs drive on, so a cab can never
+// be somewhere the map shows no street.
+function drawStreets(roads) {
+  const line = (path) => path.map((n) => [nodes[n].lon, nodes[n].lat]);
+  map.addSource('streets', { type: 'geojson', tolerance: 0.1, data: { type: 'FeatureCollection', features: Object.entries(roads).map(([kind, paths]) => (
+    { type: 'Feature', properties: { kind }, geometry: { type: 'MultiLineString', coordinates: paths.map(line) } })) } });
+  const W = { minor: [2.5, 10, 32], major: [4, 15, 46], twoway: [4.5, 19, 58] };
+  for (const [part, color, more] of [['edge', EDGE, 2.5], ['fill', ROAD, 0]]) {
+    for (const kind of ['minor', 'major', 'twoway']) {
+      map.addLayer({ id: `street-${kind}-${part}`, type: 'line', source: 'streets', filter: ['==', ['get', 'kind'], kind],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': color, 'line-width': roadWidth(...W[kind], more) } }, 'highway_name_other');
+    }
+  }
+}
+
+async function start() {
+  paintCity();
+  const g = await (await fetch('streets.json')).json();
+  setStreets(g);
+  drawStreets(g.roads);
+  map.addSource('lines', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  for (const [id, color, you, other] of [['lines-edge', '#ffffff', 10, 5], ['lines', null, 6, 2.5]]) {
+    map.addLayer({ id, type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
+      'line-color': color || ['case', ['get', 'you'], '#17191f', '#8fb0f0'], 'line-width': ['case', ['get', 'you'], you, other] } });
+  }
+  for (let i = 0; i < CABS; i++) addCab();
+  map.addLayer(carLayer(CABS, () => [...cabs.values()].filter((c) => c.shown > 0).map((c) => ({ ...c.draw, angle: c.angle, size: c.shown, tone: tone(c) }))));
+  await Promise.all([...cabs.values()].map(ping));
+  for (const c of cabs.values()) setTimeout(() => setInterval(() => { if (!c.off) ping(c); }, PING_MS), Math.random() * PING_MS);
+  setInterval(() => { if (!document.hidden && riders.size < 40) cityRider(shortage ? jitter(TIMES_SQUARE, 900) : null); }, CITY_RIDER_MS);
+  // Cabs of a closed page would stay matchable for 30 s and crowd out real ones.
+  window.addEventListener('pagehide', () => {
+    for (const c of cabs.values()) navigator.sendBeacon(`api/v1/drivers/${c.id}/location`, JSON.stringify({ lat: c.lat, lon: c.lon, available: false }));
+  });
+  window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
+  map.on('click', (e) => hail({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
+  for (const b of document.querySelectorAll('#places button')) b.onclick = () => { const [lat, lon] = b.dataset.p.split(',').map(Number); hail({ lat, lon }); };
+  if (innerWidth <= 760) $('why').open = false;
+  $('cancel').onclick = () => cancelMine();
+  $('reject').onclick = rejectMine;
+  $('shortage').onclick = () => setShortage(!shortage);
+  log(`${CABS} cabs on duty`);
+  last = performance.now();
+  requestAnimationFrame(frame);
+}
+map.once('load', start);
