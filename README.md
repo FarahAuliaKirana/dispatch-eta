@@ -1,19 +1,56 @@
 # dispatch-eta
 
-A ride-hailing dispatch backend: a **Go matching service** assigns each ride
-request to the available driver with the lowest predicted pickup time, using
-an **ETA model served from Python/FastAPI**. When the model is slow or down,
-matching keeps working on a haversine heuristic, and every fallback is logged
-and counted.
-
-Every number below comes from a real run on one laptop, recorded in
-[`services/eta/model/metrics.json`](services/eta/model/metrics.json) and
-[`loadtest/results/`](loadtest/results/).
+**Which driver should get the next ride, and what goes wrong when there are not
+enough of them?** This is a working ride-hailing dispatch backend, built to
+answer that by measuring it: a **Go matching service** picks the driver with
+the shortest predicted pickup time, an **ETA model served from
+Python/FastAPI** makes the predictions, and Redis makes sure that no driver is
+given to two riders.
 
 ![Map demo: a cab on its way to the pickup, with the cabs it was compared to](docs/demo.jpg)
 
 *The [map demo](#map-demo). Cabs and other riders are simulated in the page;
-the matches and the pickup times come from the running services.*
+the matches and the predicted times come from the running services.*
+
+## What I found
+
+1. **A good error score hid a model that could not rank drivers.** The first
+   ETA model looked fine on trip error, but among the 8 drivers nearest to a
+   rider the best ETA was a tie in 98% of requests. Its successor uses
+   coordinates instead of zones and orders 89.1% of trip pairs correctly;
+   straight-line distance gets 84.8%. [Details](#what-v1-got-wrong)
+2. **Taking the best driver for each rider breaks down when drivers are
+   scarce.** In a simulation on real New York trips, matching riders together
+   every 5 seconds, only while drivers are scarce, cut the mean wait from
+   1,037 to 405 s and cancellations from 28.0% to 7.1%. With enough drivers it
+   changes almost nothing, so the service then answers at once.
+   [Details](#greedy-or-batched-matching-a-simulation)
+3. **The running service had two flaws the simulation missed.** Freed drivers
+   made a shortage look over, so new riders overtook those already waiting,
+   and riders at one hotspot all competed for the same 8 drivers while others
+   stood idle. Both are fixed. In the load test, the median predicted pickup
+   after a rush is 327 s with batching and 654 s without.
+   [Details](#batching-in-the-running-service)
+4. **A driver shortage also overloaded the model.** Many riders asked it to
+   rank the same freed driver, and all but one of those answers were wasted.
+   Claiming the driver first and asking for the ETA afterwards raised the share
+   of rush matches that use the model from 29.5% to 78.7%.
+   [Details](#rush-hour-with-a-fleet-that-can-run-out)
+5. **The safety net caused most of the failures it was there for.** In the
+   first load test 35% of ETAs came from the fallback. Only 151 were real
+   timeouts; the circuit breaker, tripped by short bursts, caused the other
+   4,046. At the same load the final version has 1 fallback in 12,001 rides,
+   and with the model switched off every ride is still matched.
+   [Details](#load-tests-k6)
+
+These are results from one laptop, simulated drivers and New York taxi trips
+from 2015, not from a live service. What that leaves out is under
+[Limitations](#limitations). The numbers are recorded in
+[`services/eta/model/`](services/eta/model/),
+[`docs/simulation.json`](docs/simulation.json) and
+[`loadtest/results/`](loadtest/results/), except for the ties in the first
+finding, which [`tools/probe_candidates.py`](tools/probe_candidates.py)
+measured without saving them.
 
 ![Grafana dashboard during a load test](docs/grafana.jpg)
 
