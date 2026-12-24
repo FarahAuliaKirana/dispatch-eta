@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 )
 
 type fakeStore struct {
+	mu      sync.Mutex
 	cands   []store.Candidate
 	taken   map[string]bool
 	err     error
@@ -64,6 +66,8 @@ func (f *fakeStore) Nearby(context.Context, geo.Point, float64, int, time.Durati
 }
 
 func (f *fakeStore) Claim(_ context.Context, ride store.Ride) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	id := ride.DriverID
 	f.claimed = append(f.claimed, id)
 	if f.taken[id] {
@@ -80,6 +84,10 @@ func (f *fakeStore) Claim(_ context.Context, ride store.Ride) (bool, error) {
 type fakeEstimator struct{ res eta.Result }
 
 func (f fakeEstimator) Estimate(context.Context, geo.Point, []eta.Origin) eta.Result { return f.res }
+
+func (f fakeEstimator) EstimatePairs(_ context.Context, pairs []eta.Pair) []eta.PairETA {
+	return make([]eta.PairETA, len(pairs))
+}
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 

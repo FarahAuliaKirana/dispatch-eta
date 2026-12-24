@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,7 +31,9 @@ type stack struct {
 	etaMode atomic.Value // "ok" | "slow" | "down"
 }
 
-func newStack(t *testing.T) *stack {
+func newStack(t *testing.T) *stack { return newStackWindow(t, 0) }
+
+func newStackWindow(t *testing.T, batchWindow time.Duration) *stack {
 	t.Helper()
 	addr := os.Getenv("REDIS_ADDR")
 	if addr == "" {
@@ -55,6 +58,18 @@ func newStack(t *testing.T) *stack {
 			return
 		case "down":
 			w.WriteHeader(503)
+			return
+		}
+		if r.URL.Path == "/v1/eta/pairs" {
+			var req struct {
+				Pairs [][4]float64 `json:"pairs"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			secs := make([]float64, len(req.Pairs))
+			for i, p := range req.Pairs { // 1 s per 10 m of latitude and longitude
+				secs[i] = 1e4 * (math.Abs(p[0]-p[2]) + math.Abs(p[1]-p[3]))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"model_version": "stub", "eta_seconds": secs, "eta_p90_seconds": secs})
 			return
 		}
 		var req struct {
@@ -82,7 +97,7 @@ func newStack(t *testing.T) *stack {
 	est := eta.NewEstimator(eta.NewClient(etaStub.URL), eta.Config{
 		Timeout: 80 * time.Millisecond, FallbackSpeedKmh: 15, MinSeconds: 60,
 	}, log)
-	svc := matching.NewService(drivers, est, matching.Config{RadiusKm: 5, Candidates: 8, DriverMaxAge: time.Minute}, log)
+	svc := matching.NewService(drivers, est, matching.Config{RadiusKm: 5, Candidates: 8, DriverMaxAge: time.Minute, BatchWindow: batchWindow}, log)
 	srv := httptest.NewServer(api.New(drivers, svc, drivers, log).Handler())
 	t.Cleanup(srv.Close)
 	st.url = srv.URL

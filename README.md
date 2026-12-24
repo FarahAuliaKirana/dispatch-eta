@@ -50,6 +50,23 @@ flowchart LR
    removed the member, so two riders can never get the same driver. A rider
    who loses that race takes the next driver in the ranking.
 
+**When drivers are scarce, riders are matched in batches**
+
+If more riders asked around the pickup in the last 5 s than there are free
+drivers in range, the request is held until the current batch closes, at most
+5 s (`BATCH_WINDOW`, `0s` turns it off). The batch then solves one assignment
+problem: serve as many riders as possible, then minimise the total ETA, with
+time already waited counting in a rider's favour. The API stays the same, the
+answer (`201` or `404`) just comes later, with `"batched": true`. While there
+are enough drivers nobody waits.
+
+- All ETAs of a batch come from one call (`POST /v1/eta/pairs`, up to 500
+  riders), with the same breaker and fallback as single rides.
+- A rider who hangs up before the batch closes is taken out of it, so no
+  driver is sent to them.
+- As long as the last batch left riders nearby without a driver, new riders
+  join the queue even if they see free drivers.
+
 **Ride lifecycle and online evaluation**
 
 Claiming a driver also writes the ride, in the same Lua script as the
@@ -197,9 +214,9 @@ one thread, as served, and stops with an error if nothing fits.
 
 ### Greedy or batched matching? A simulation
 
-The service is greedy: each rider takes the best driver available at that
-moment. The usual alternative collects riders for a few seconds and solves one
-assignment problem.
+The service used to be greedy only: each rider takes the best driver available
+at that moment. The usual alternative collects riders for a few seconds and
+solves one assignment problem.
 [`tools/simulate_dispatch.py`](tools/simulate_dispatch.py) compares them on
 March 2015 weekday trips, 4,000 riders per hour, 18:00 to 19:00, with the ETA
 model making the decisions and its own March errors added to the realised
@@ -209,18 +226,21 @@ greedy.
 
 | Fleet | Rule | Mean wait to pickup | Change in wait | Driver time to pickup | Riders who cancel |
 |---|---|---:|---:|---:|---:|
-| scarce (1,200) | greedy, 5 km (today) | 1,037 s | | 871 s | 28.0% |
+| scarce (1,200) | greedy, 5 km | 1,037 s | | 871 s | 28.0% |
 | | greedy, 2 km | 735 s | −302 ± 26 s | 553 s | 20.7% |
 | | batch 5 s | 402 s | −635 ± 41 s | 315 s | 7.1% |
-| | **batch 30 s** | **366 s** | **−671 ± 38 s** | 277 s | **6.3%** |
-| balanced (1,500) | greedy, 5 km (today) | 314 s | | 310 s | 2.7% |
+| | batch 30 s | 366 s | −671 ± 38 s | 277 s | 6.3% |
+| | **batch 5 s only when scarce (in the service)** | **405 s** | **−632 ± 45 s** | 317 s | **7.1%** |
+| balanced (1,500) | greedy, 5 km | 314 s | | 310 s | 2.7% |
 | | greedy, 2 km | 318 s | +4 ± 12 s | 309 s | 3.4% |
 | | batch 5 s | 292 s | −22 ± 9 s | 286 s | 2.7% |
-| | **batch 30 s** | **266 s** | **−49 ± 27 s** | 247 s | 2.7% |
-| ample (2,200) | greedy, 5 km (today) | 131 s | | 126 s | 2.6% |
+| | batch 30 s | 266 s | −49 ± 27 s | 247 s | 2.7% |
+| | **batch 5 s only when scarce (in the service)** | **304 s** | **−11 ± 10 s** | 300 s | 2.8% |
+| ample (2,200) | greedy, 5 km | 131 s | | 126 s | 2.6% |
 | | greedy, 2 km | 121 s | −9 ± 2 s | 117 s | 3.3% |
 | | batch 5 s | 129 s | −1 ± 2 s | 123 s | 2.6% |
 | | batch 30 s | 139 s | +9 ± 2 s | 121 s | 2.6% |
+| | **batch 5 s only when scarce (in the service)** | **127 s** | **−3 ± 1 s** | 123 s | 2.6% |
 
 Wait counts riders who were picked up, and riders who cancel after 5 minutes
 are in the last column. All rules, including greedy with a 30 s window, are in
@@ -236,12 +256,15 @@ are in the last column. All rules, including greedy with a 30 s window, are in
   about half of the wait gain under scarcity, but costs 0.7 points more
   cancellations when supply is fine.
 
-So the next version of the matcher should batch only when riders outnumber
-nearby drivers. That is not built yet.
+So the matcher batches only while riders outnumber the free drivers around
+them. That keeps almost all of the gain under scarcity and answers at once
+otherwise. The price is part of the gain with a balanced fleet, where always
+batching for 5 s saves 22 s and this rule 11 s.
 
 What the simulation leaves out: drivers never reposition, reject or go
 offline, riders have one fixed patience, waiting riders are served in arrival
-order under greedy (the real service serves whoever retries first), and the
+order under greedy (the real service serves whoever retries first), riders
+stay in the queue instead of getting a `404` and asking again, and the
 three fleet sizes were picked to show the three regimes, not taken from data.
 
 ### Load tests (k6)
@@ -260,10 +283,10 @@ Each run lasts 2 minutes. Latency is client-side, measured by k6.
 
 | Scenario | Rides/s | Pings/s | Ride p50 | Ride p95 | Ride p99 | Ping p95 | ETA from model | HTTP errors |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [baseline](loadtest/results/baseline.json) | 100 | 300 | **9.6 ms** | **13.3 ms** | 16.5 ms | 2.2 ms | 100% | 0 |
-| [2× load](loadtest/results/ride-200rps.json) | 200 | 400 | 11.5 ms | 24.3 ms | 120.8 ms | 3.3 ms | 92.8% | 0 |
-| [3× load](loadtest/results/ride-300rps.json) | 300 | 600 | 3.6 ms | 156.2 ms | 178.5 ms | 7.7 ms | 9.4% | 0 |
-| [ETA service stopped](loadtest/results/eta-down.json) | 100 | 300 | 2.7 ms | **3.7 ms** | 4.7 ms | 2.1 ms | 0% | 0 |
+| [baseline](loadtest/results/baseline.json) | 100 | 300 | **9.0 ms** | **12.7 ms** | 15.2 ms | 2.1 ms | 100% | 0 |
+| [2× load](loadtest/results/ride-200rps.json) | 200 | 400 | 10.1 ms | 29.6 ms | 120.0 ms | 3.0 ms | 92.8% | 0 |
+| [3× load](loadtest/results/ride-300rps.json) | 300 | 600 | 3.4 ms | 155.5 ms | 172.9 ms | 4.9 ms | 11.6% | 0 |
+| [ETA service stopped](loadtest/results/eta-down.json) | 100 | 300 | 2.6 ms | **3.6 ms** | 4.6 ms | 2.1 ms | 0% | 0 |
 
 How to read these rows:
 
@@ -271,10 +294,10 @@ How to read these rows:
 - **200 rides/s is close to the limit** of 4 uvicorn workers on this laptop:
   the median barely moves, but latency spikes open the breaker now and then
   and 7% of rides use the heuristic.
-- **At 300 rides/s the ETA tier saturates.** The matcher stays up: 91% of
+- **At 300 rides/s the ETA tier saturates.** The matcher stays up: 88% of
   rides fall back to the heuristic, nothing fails, and ping p95 stays under
-  8 ms. p50 drops because a fallback skips the network call; p95 sits at the
-  150 ms deadline. k6 could not start 105 of the ~36,000 scheduled rides on
+  5 ms. p50 drops because a fallback skips the network call; p95 sits at the
+  150 ms deadline. k6 could not start 33 of the ~36,000 scheduled rides on
   time (`dropped_iterations`), so the offered load was slightly below 300/s.
 - **With the ETA container stopped** every ride is still matched and almost
   none waits for the deadline. When the half-open breaker was added, it cut
@@ -289,22 +312,23 @@ pickups are around Penn Station, demand jumps from 30 to 100 riders/s for
 45 s, every driver pings every 5 s, and a matched driver stays busy for the
 pickup plus the trip (played 120 times faster than real time). A rider who
 gets "no driver" retries up to 4 times with the same `Idempotency-Key`, then
-gives up.
+gives up. The two 400-driver columns are from before batching was added.
 
 | During the 45 s spike (~4,460 riders) | 1,200 drivers | 400 drivers | 400 drivers, before the fix below |
 |---|---:|---:|---:|
 | Matched at the first try | 100% | 16.7% | 16.7% |
 | Matched after retries | 100% | 46.0% | 45.6% |
 | ETA from the model | 100% | **78.7%** | **29.5%** |
-| Ride call p50 / p95 | 10.3 / 16.3 ms | 1.8 / **40.8 ms** | 1.8 / **153.3 ms** |
-| Median predicted ETA | 316 s | 522 s | 535 s |
+| Ride call p50 / p95 | 9.5 / 12.6 ms | 1.8 / **40.8 ms** | 1.8 / **153.3 ms** |
+| Median predicted ETA | 378 s | 522 s | 535 s |
 | HTTP errors | 0 | 0 | 0 |
 
 Results: [ample](loadtest/results/rush-ample.json),
 [scarce](loadtest/results/rush.json),
 [scarce, before the fix](loadtest/results/rush-before-fix.json).
 
-- **With 1,200 drivers the spike is invisible** in latency and match rate.
+- **With 1,200 drivers the spike is invisible** in latency and match rate, and
+  no batch ever forms.
 - **With 400 drivers the fleet runs out**, and no code in the matcher changes
   that: about half of the riders in the spike give up. After it, 97% are
   matched again. p50 is low because "no driver" is a fast answer.
@@ -322,6 +346,45 @@ Results: [ample](loadtest/results/rush-ample.json),
 Limits of this test: trips are random within the box, a freed driver's next
 ping reports that driver's own random walk rather than the drop-off, and only
 the time inside a ride is sped up, not retries.
+
+#### Batching in the running service
+
+Same rush, but at a pace where a 5 s window is short next to a trip: 1,200
+drivers, 10 to 40 riders/s, trips 10 times faster than real time, and riders
+who retry every 2 s for up to 30 s with either rule.
+
+| | Greedy (`BATCH_WINDOW=0s`) | Batch when scarce |
+|---|---:|---:|
+| Spike: riders matched | 57.3% | 58.3% |
+| Spike: median predicted pickup | 594 s | **481 s** |
+| After the spike: riders matched | 73.3% | **75.8%** |
+| After the spike: median predicted pickup | 654 s | **327 s** |
+| After the spike: median time to a match | 12.4 s | 9.8 s |
+| Claims lost to another rider | 138 | **0** |
+
+Results: [greedy](loadtest/results/long-greedy.json),
+[batch](loadtest/results/long-batch.json). One run each, so a few points of
+match rate are within what a rerun could change; the pickup time is not.
+Before the spike the two behave the same (p95 13 ms).
+
+The load test found two flaws the simulation had not shown, because at 1
+rider/s only a few drivers are freed per window:
+
+- **The shortage hid itself.** Drivers freed while a batch was open piled up
+  until searches came back full, so new riders counted as "enough drivers"
+  and took them ahead of the queue. Only 26% of matches after the spike went
+  through a batch. Now all of them do.
+- **Drivers were left idle.** Riders at one hotspot all see the same 8 nearest
+  drivers, and a batch only knew those. Matched riders after the spike fell to
+  56%. Riders in a crowded batch now also look at drivers further away.
+
+Resolving a batch of about 370 riders takes 0.25 s on average. With the 100
+riders/s rush from the previous section and 400 drivers
+([result](loadtest/results/rush-batch.json)) the model answered 99% of spike
+matches, up from 79%, and no request failed. 88% of riders after the spike
+were matched, against 97% without batching. That run plays trips 120 times
+faster, so a freed driver who waits 5 s for the batch loses the equivalent of
+10 minutes.
 
 **What the first load test found.** The [first 100 rides/s run](loadtest/results/first-run.md) had p95 37 ms
 and **35% fallbacks**, of which only 151 were real timeouts. The other 4,046
@@ -349,7 +412,7 @@ for 5 seconds. Three changes fixed it:
 | Circuit breaker on failure ratio with a half-open probe | A ratio over the last 20 calls ignores sparse failures; one probe after the cooldown tests recovery without sending every in-flight ride to a dead service | Recovery is detected at most one cooldown (2 s) late |
 | Timeout + heuristic fallback, never an error | A rider should get a driver even when the ML tier is down; a rough ETA is better than no match | The fallback ranks by straight-line distance, which is wrong across rivers and highways |
 | Fallback reason as a metric label and a JSON log line | `timeout`, `http_5xx`, `http_4xx`, `connection_error`, `bad_response` and `circuit_open` need different fixes | Label set is closed, so cardinality stays bounded |
-| Greedy matching per request | Stateless, answers in ~10 ms, and as good as batching when supply is ample | Much worse than batching when drivers are scarce; see the simulation |
+| Greedy while drivers are plentiful, 5 s batches while they are scarce | Greedy answers in ~10 ms and is as good as batching when supply is ample; batching cuts the wait by 61% when it is not | Riders wait up to 5 s for an answer during a shortage |
 | Rank by ETA, claim in rank order | The nearest driver is often not the fastest; walking down the list handles lost races without an error | Under heavy contention a rider can lose all k candidates and get a 404 while drivers further away are still free (the concurrency test shows it) |
 | Train on 2015 coordinates instead of 2024 zones | Zone-level features cannot separate drivers a few hundred metres apart, which is the only question the matcher asks | Traffic has changed since 2015, so absolute ETAs are dated; the ranking matters more here |
 | Same `build_features` for training and serving | Removes a whole class of train/serve skew bugs | Training pays for a small amount of per-row work it could vectorise further |
@@ -368,6 +431,14 @@ for 5 seconds. Three changes fixed it:
   with a TTL (3 h and 10 min) and Redis runs without persistence, so a Redis
   restart loses rides in progress. A production system would write rides to
   a database and keep Redis for the hot geo index.
+- **Batches live in one process.** With several matcher replicas each would
+  batch only its own riders. Claims are still exclusive, but the assignment
+  would no longer be the best one overall. Riders held in a batch get an error
+  if the process dies, and have to ask again.
+- **Client timeouts must exceed 5 s.** During a shortage `POST /v1/rides`
+  answers only when the batch closes.
+- **A rejected ride is rematched greedily**, also during a shortage, because
+  its rider has waited already.
 - **Abandoned rides hold their driver.** A ride that is never completed or
   cancelled, for example because the driver's phone dies, blocks the driver
   until the 3 h TTL runs out. Nothing detects this earlier.
@@ -412,7 +483,8 @@ curl -X POST localhost:8080/v1/rides -H 'Content-Type: application/json' \
 # load tests (results are written to loadtest/results/<TAG>.json)
 docker compose run --rm k6 run dispatch.js
 docker compose run --rm -e TAG=ride-200rps -e RIDE_RPS=200 -e PING_RPS=400 -e DRIVERS=4000 k6 run dispatch.js
-docker compose run --rm k6 run realistic.js
+docker compose run --rm -e TAG=rush-batch k6 run realistic.js
+docker compose run --rm -e TAG=long-batch -e DRIVERS=1200 -e BASE_RPS=10 -e SPIKE_RPS=40 -e SPEEDUP=10 -e PATIENCE_S=30 k6 run realistic.js
 docker compose run --rm -e TAG=rush-ample -e DRIVERS=1200 k6 run realistic.js
 docker compose stop eta && docker compose run --no-deps --rm -e TAG=eta-down k6 run dispatch.js
 ```
@@ -432,9 +504,9 @@ cd services/eta && pip install -r requirements-dev.txt && pytest
 | Suite | What it proves |
 |---|---|
 | `internal/eta` | each failure mode maps to the right fallback reason; the timeout bounds latency; the caller's deadline wins; the breaker opens on a failure ratio, ignores sparse failures and closes after cooldown |
-| `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first; a single candidate is claimed before the model is asked, and the loser spends no model call |
+| `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first; a single candidate is claimed before the model is asked, and the loser spends no model call; the batch assignment is optimal (checked against brute force) and forms only under scarcity; a rider who hangs up gets no driver |
 | `internal/store` (real Redis) | radius and ordering; offline drivers excluded; stale drivers skipped and evicted; 32 concurrent claims on one driver produce exactly one winner |
-| `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver; cancel and reject, their retries, and a cancel racing a rejection never leave a driver blocked |
+| `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver; cancel and reject, their retries, and a cancel racing a rejection never leave a driver blocked; a batch uses every free driver exactly once, with the model up or down |
 | `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; greedy and batch assignment in the simulation; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs gofmt, vet

@@ -42,6 +42,26 @@ def test_batch_returns_one_eta_per_candidate_in_order(client):
     assert secs["near"] < secs["uptown"] < secs["jfk"]
 
 
+def test_pairs_agree_with_batch_and_skip_uncovered_points(client):
+    when = "2024-03-12T08:30:00"
+    to = (TIMES_SQUARE["lat"], TIMES_SQUARE["lon"])
+    pairs = [(NEARBY["lat"], NEARBY["lon"], *to), (34.05, -118.24, *to), (JFK["lat"], JFK["lon"], *to)]
+    r = client.post("/v1/eta/pairs", json={"pairs": pairs, "departure_time": when})
+    assert r.status_code == 200
+    body = r.json()
+    single = batch(client, [NEARBY, JFK], departure_time=when).json()["etas"]
+    assert body["eta_seconds"] == [single[0]["eta_seconds"], None, single[1]["eta_seconds"]]
+    assert body["eta_p90_seconds"] == [single[0]["eta_p90_seconds"], None, single[1]["eta_p90_seconds"]]
+
+
+def test_pairs_validates_input(client):
+    ok = [40.75, -73.98, 40.76, -73.99]
+    for bad in ([], [ok[:3]], [[91.0, *ok[1:]]], [ok] * 5001):
+        assert client.post("/v1/eta/pairs", json={"pairs": bad}).status_code == 422
+    r = client.post("/v1/eta/pairs", json={"pairs": [[34.05, -118.24, 34.06, -118.25]]})
+    assert r.json()["eta_seconds"] == [None]
+
+
 def test_rush_hour_is_slower_than_early_morning(client):
     rush = batch(client, [UPTOWN], departure_time="2024-03-12T17:30:00").json()["etas"][0]["eta_seconds"]
     night = batch(client, [UPTOWN], departure_time="2024-03-12T04:00:00").json()["etas"][0]["eta_seconds"]

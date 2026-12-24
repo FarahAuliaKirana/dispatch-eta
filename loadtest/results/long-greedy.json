@@ -1,0 +1,78 @@
+{
+  "tag": "long-greedy",
+  "config": {
+    "drivers": 1200,
+    "base_rps": 10,
+    "spike_rps": 40,
+    "hotspot_share": 0.7,
+    "speedup": 10,
+    "patience_s": 30
+  },
+  "phases": {
+    "before": {
+      "seconds": 45,
+      "riders": 450,
+      "matched_first_try_pct": 100,
+      "matched_pct": 100,
+      "gave_up_pct": 0,
+      "eta_from_model_pct": 99.8,
+      "batched_pct": 0,
+      "call_ms": {
+        "p50": 10,
+        "p95": 13.5,
+        "p99": 19.2
+      },
+      "time_to_match_ms": {
+        "p50": 11,
+        "p95": 15
+      },
+      "predicted_eta_s_p50": 206.9
+    },
+    "spike": {
+      "seconds": 45,
+      "riders": 1783,
+      "matched_first_try_pct": 46.2,
+      "matched_pct": 57.3,
+      "gave_up_pct": 42.7,
+      "eta_from_model_pct": 99.9,
+      "batched_pct": 0,
+      "call_ms": {
+        "p50": 1.7,
+        "p95": 9.6,
+        "p99": 12.3
+      },
+      "time_to_match_ms": {
+        "p50": 12,
+        "p95": 23931
+      },
+      "predicted_eta_s_p50": 593.9
+    },
+    "after": {
+      "seconds": 60,
+      "riders": 618,
+      "matched_first_try_pct": 7.3,
+      "matched_pct": 73.3,
+      "gave_up_pct": 26.7,
+      "eta_from_model_pct": 100,
+      "batched_pct": 0,
+      "call_ms": {
+        "p50": 1.8,
+        "p95": 9.6,
+        "p99": 12.5
+      },
+      "time_to_match_ms": {
+        "p50": 12386,
+        "p95": 28203
+      },
+      "predicted_eta_s_p50": 653.7
+    }
+  },
+  "matcher_calls": {
+    "matched_model": 1970,
+    "matched_fallback": 2,
+    "no_driver": 18668,
+    "lost_race": 138
+  },
+  "http_req_failed_rate": 0,
+  "dropped_iterations": 0
+}

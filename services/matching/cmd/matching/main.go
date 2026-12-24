@@ -32,6 +32,7 @@ func main() {
 
 	estimator := eta.NewEstimator(eta.NewClient(env("ETA_URL", "http://localhost:8000")), eta.Config{
 		Timeout:             envDuration("ETA_TIMEOUT", 150*time.Millisecond),
+		PairsTimeout:        envDuration("ETA_BATCH_TIMEOUT", time.Second),
 		FallbackSpeedKmh:    envFloat("FALLBACK_SPEED_KMH", 14.49),
 		FallbackSpeedByHour: envFloats("FALLBACK_SPEED_BY_HOUR"),
 		MinSeconds:          60,
@@ -44,6 +45,7 @@ func main() {
 		RadiusKm:     envFloat("SEARCH_RADIUS_KM", 5),
 		Candidates:   envInt("CANDIDATES", 8),
 		DriverMaxAge: envDuration("DRIVER_MAX_AGE", 30*time.Second),
+		BatchWindow:  envDuration("BATCH_WINDOW", 5*time.Second),
 	}, log)
 
 	srv := &http.Server{

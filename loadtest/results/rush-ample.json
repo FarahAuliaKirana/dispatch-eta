@@ -15,35 +15,37 @@
       "matched_first_try_pct": 100,
       "matched_pct": 100,
       "gave_up_pct": 0,
-      "eta_from_model_pct": 99.9,
+      "eta_from_model_pct": 100,
+      "batched_pct": 0,
       "call_ms": {
-        "p50": 10.5,
-        "p95": 13.4,
-        "p99": 15.7
+        "p50": 10.7,
+        "p95": 15.2,
+        "p99": 20.2
       },
       "time_to_match_ms": {
         "p50": 12,
-        "p95": 15
+        "p95": 17
       },
-      "predicted_eta_s_p50": 166.6
+      "predicted_eta_s_p50": 200.5
     },
     "spike": {
       "seconds": 45,
-      "riders": 4460,
+      "riders": 4459,
       "matched_first_try_pct": 100,
       "matched_pct": 100,
       "gave_up_pct": 0,
-      "eta_from_model_pct": 100,
+      "eta_from_model_pct": 99.9,
+      "batched_pct": 0,
       "call_ms": {
-        "p50": 10.3,
-        "p95": 16.3,
-        "p99": 24.1
+        "p50": 9.5,
+        "p95": 12.6,
+        "p99": 26.5
       },
       "time_to_match_ms": {
-        "p50": 11,
-        "p95": 17
+        "p50": 10,
+        "p95": 13
       },
-      "predicted_eta_s_p50": 316.1
+      "predicted_eta_s_p50": 378
     },
     "after": {
       "seconds": 60,
@@ -52,21 +54,22 @@
       "matched_pct": 100,
       "gave_up_pct": 0,
       "eta_from_model_pct": 100,
+      "batched_pct": 0,
       "call_ms": {
-        "p50": 10.9,
-        "p95": 14.7,
-        "p99": 18.4
+        "p50": 10.2,
+        "p95": 13.1,
+        "p99": 15.7
       },
       "time_to_match_ms": {
         "p50": 11,
-        "p95": 15
+        "p95": 13
       },
-      "predicted_eta_s_p50": 173.6
+      "predicted_eta_s_p50": 191.2
     }
   },
   "matcher_calls": {
-    "matched_model": 7797,
-    "matched_fallback": 1,
+    "matched_model": 7793,
+    "matched_fallback": 4,
     "no_driver": 0,
     "lost_race": 0
   },

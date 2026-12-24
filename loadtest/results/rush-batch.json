@@ -1,0 +1,78 @@
+{
+  "tag": "rush-batch",
+  "config": {
+    "drivers": 400,
+    "base_rps": 30,
+    "spike_rps": 100,
+    "hotspot_share": 0.7,
+    "speedup": 120,
+    "max_tries": 5
+  },
+  "phases": {
+    "before": {
+      "seconds": 45,
+      "riders": 1350,
+      "matched_first_try_pct": 100,
+      "matched_pct": 100,
+      "gave_up_pct": 0,
+      "eta_from_model_pct": 99.9,
+      "batched_pct": 0,
+      "call_ms": {
+        "p50": 10.2,
+        "p95": 13.3,
+        "p99": 15.7
+      },
+      "time_to_match_ms": {
+        "p50": 11,
+        "p95": 15
+      },
+      "predicted_eta_s_p50": 390.8
+    },
+    "spike": {
+      "seconds": 45,
+      "riders": 4460,
+      "matched_first_try_pct": 32.6,
+      "matched_pct": 50.9,
+      "gave_up_pct": 49.1,
+      "eta_from_model_pct": 99.4,
+      "batched_pct": 84.4,
+      "call_ms": {
+        "p50": 1053.6,
+        "p95": 2330.8,
+        "p99": 4304.9
+      },
+      "time_to_match_ms": {
+        "p50": 1416.5,
+        "p95": 16241.6
+      },
+      "predicted_eta_s_p50": 244.9
+    },
+    "after": {
+      "seconds": 60,
+      "riders": 1840,
+      "matched_first_try_pct": 63.3,
+      "matched_pct": 87.9,
+      "gave_up_pct": 12.1,
+      "eta_from_model_pct": 92.3,
+      "batched_pct": 99.2,
+      "call_ms": {
+        "p50": 2730.5,
+        "p95": 4997.8,
+        "p99": 5419.2
+      },
+      "time_to_match_ms": {
+        "p50": 3782,
+        "p95": 22005.2
+      },
+      "predicted_eta_s_p50": 358.7
+    }
+  },
+  "matcher_calls": {
+    "matched_model": 5245,
+    "matched_fallback": 140,
+    "no_driver": 15140,
+    "lost_race": 6
+  },
+  "http_req_failed_rate": 0,
+  "dropped_iterations": 0
+}

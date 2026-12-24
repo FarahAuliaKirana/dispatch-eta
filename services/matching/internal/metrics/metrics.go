@@ -78,6 +78,18 @@ var (
 		Help: "Assignments turned down by the driver.",
 	})
 
+	BatchRiders = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "matching_batch_riders",
+		Help:    "Riders per batch. Batches only form while drivers are scarce.",
+		Buckets: []float64{1, 2, 5, 10, 20, 50, 100, 200, 500},
+	})
+
+	BatchDuration = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name:    "matching_batch_duration_seconds",
+		Help:    "Time to resolve a batch once it closed: search, ETAs, assignment, claims.",
+		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5},
+	})
+
 	BreakerOpen = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "matching_eta_circuit_open",
 		Help: "1 while the ETA circuit breaker is open.",

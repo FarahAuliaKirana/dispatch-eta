@@ -26,7 +26,11 @@ const BASE_RPS = parseInt(__ENV.BASE_RPS || '30');
 const SPIKE_RPS = parseInt(__ENV.SPIKE_RPS || '100');
 const SPEEDUP = parseFloat(__ENV.SPEEDUP || '120');
 const TAG = __ENV.TAG || 'rush';
-const MAX_TRIES = 5;
+// With PATIENCE_S set, a rider retries about every 2 s until that time is up
+// instead of making 5 tries. Use it to compare batching with greedy: a batched
+// try takes up to 5 s, so 5 tries would be a longer wait than without batching.
+const PATIENCE_S = parseFloat(__ENV.PATIENCE_S || '0');
+const MAX_TRIES = PATIENCE_S ? 1000 : 5;
 
 const BOX = { latMin: 40.705, latMax: 40.79, lonMin: -74.005, lonMax: -73.955 };
 const HOTSPOT = { lat: 40.7506, lon: -73.9935 }; // Penn Station
@@ -40,6 +44,7 @@ const matched = new Counter('rider_matched');
 const matchedFirst = new Counter('rider_matched_first_try');
 const gaveUp = new Counter('rider_gave_up');
 const fallback = new Counter('rider_eta_fallback');
+const batched = new Counter('rider_batched');
 const callMs = new Trend('ride_call_ms', true);
 const toMatchMs = new Trend('time_to_match_ms', true);
 const etaS = new Trend('predicted_eta_s');
@@ -51,7 +56,7 @@ for (const k of RESULTS) results[k] = new Counter(`calls_${k}`);
 // Thresholds that always pass make k6 keep one sub-metric per phase.
 const thresholds = {};
 for (const [p] of PHASES) {
-  for (const c of ['rider_requests', 'rider_matched', 'rider_matched_first_try', 'rider_gave_up', 'rider_eta_fallback']) {
+  for (const c of ['rider_requests', 'rider_matched', 'rider_matched_first_try', 'rider_gave_up', 'rider_eta_fallback', 'rider_batched']) {
     thresholds[`${c}{phase:${p}}`] = ['count>=0'];
   }
   for (const t of ['ride_call_ms', 'time_to_match_ms', 'predicted_eta_s']) thresholds[`${t}{phase:${p}}`] = ['max>=0'];
@@ -69,7 +74,7 @@ export const options = {
     },
     riders: {
       executor: 'ramping-arrival-rate', exec: 'rider', startTime: '5s',
-      startRate: BASE_RPS, timeUnit: '1s', preAllocatedVUs: 1800, maxVUs: 2500, gracefulStop: '60s', // the longest trip holds a driver for ~40 s
+      startRate: BASE_RPS, timeUnit: '1s', preAllocatedVUs: 2400, maxVUs: 2500, gracefulStop: '60s', // the longest trip holds a driver for ~40 s
       stages: [
         { target: BASE_RPS, duration: `${WARMUP - 5 + PHASES[0][1]}s` },
         { target: SPIKE_RPS, duration: '1s' },
@@ -146,6 +151,7 @@ export function rider() {
       matched.add(1, tag);
       if (attempt === 1) matchedFirst.add(1, tag);
       if (m.eta_source !== 'model') fallback.add(1, tag);
+      if (m.batched) batched.add(1, tag);
       toMatchMs.add(Date.now() - t0, tag);
       etaS.add(m.eta_seconds, tag);
       const trip = Math.min(Math.max(600 * Math.exp(0.6 * gauss()), 120), 3600);
@@ -154,7 +160,10 @@ export function rider() {
       check(done, { 'complete 204': (r) => r.status === 204 });
       return;
     }
-    if (attempt < MAX_TRIES) sleep(rnd(0.8, 1.2) * attempt);
+    if (PATIENCE_S) {
+      if ((Date.now() - t0) / 1000 + 2 > PATIENCE_S) break;
+      sleep(rnd(1.6, 2.4));
+    } else if (attempt < MAX_TRIES) sleep(rnd(0.8, 1.2) * attempt);
   }
   gaveUp.add(1, tag);
 }
@@ -178,6 +187,7 @@ export function handleSummary(data) {
       matched_first_try_pct: pct(val('rider_matched_first_try', p, 'count'), n),
       matched_pct: pct(ok, n), gave_up_pct: pct(val('rider_gave_up', p, 'count'), n),
       eta_from_model_pct: pct(ok - val('rider_eta_fallback', p, 'count'), ok),
+      batched_pct: pct(val('rider_batched', p, 'count'), ok),
       call_ms: { p50: r1(val('ride_call_ms', p, 'med')), p95: r1(val('ride_call_ms', p, 'p(95)')), p99: r1(val('ride_call_ms', p, 'p(99)')) },
       time_to_match_ms: { p50: r1(val('time_to_match_ms', p, 'med')), p95: r1(val('time_to_match_ms', p, 'p(95)')) },
       predicted_eta_s_p50: r1(val('predicted_eta_s', p, 'med')),
@@ -185,7 +195,8 @@ export function handleSummary(data) {
   }
   const summary = {
     tag: TAG,
-    config: { drivers: DRIVERS, base_rps: BASE_RPS, spike_rps: SPIKE_RPS, hotspot_share: HOTSPOT_SHARE, speedup: SPEEDUP, max_tries: MAX_TRIES },
+    config: { drivers: DRIVERS, base_rps: BASE_RPS, spike_rps: SPIKE_RPS, hotspot_share: HOTSPOT_SHARE, speedup: SPEEDUP,
+      ...(PATIENCE_S ? { patience_s: PATIENCE_S } : { max_tries: MAX_TRIES }) },
     phases,
     matcher_calls: Object.fromEntries(RESULTS.map((k) => [k, m[`calls_${k}`] ? m[`calls_${k}`].values.count : 0])),
     http_req_failed_rate: m.http_req_failed.values.rate,

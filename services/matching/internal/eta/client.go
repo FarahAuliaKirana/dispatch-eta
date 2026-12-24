@@ -34,6 +34,15 @@ type Result struct {
 	ModelVersion   string
 }
 
+// At returns the estimate for origin i.
+func (r Result) At(i int) PairETA {
+	p := PairETA{Seconds: r.Seconds[i], Source: r.Source, FallbackReason: r.FallbackReason, ModelVersion: r.ModelVersion}
+	if r.P90Seconds != nil {
+		p.P90Seconds = r.P90Seconds[i]
+	}
+	return p
+}
+
 // Client talks to the ETA service.
 type Client struct {
 	baseURL string
@@ -72,30 +81,40 @@ type StatusError struct{ Code int }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("eta service returned %d", e.Code) }
 
+func (c *Client) post(ctx context.Context, path string, body, out any) error {
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(buf))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return &StatusError{Code: resp.StatusCode}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("decode: %w", err)
+	}
+	return nil
+}
+
 // Batch asks the model for every origin's ETA to pickup. The caller owns the deadline.
 func (c *Client) Batch(ctx context.Context, pickup geo.Point, origins []Origin) (Prediction, error) {
 	body := batchRequest{Pickup: pickup, Candidates: make([]candidate, len(origins))}
 	for i, o := range origins {
 		body.Candidates[i] = candidate{ID: o.ID, Lat: o.Location.Lat, Lon: o.Location.Lon}
 	}
-	buf, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/eta/batch", bytes.NewReader(buf))
-	if err != nil {
-		return Prediction{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return Prediction{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return Prediction{}, &StatusError{Code: resp.StatusCode}
-	}
 	var out batchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return Prediction{}, fmt.Errorf("decode: %w", err)
+	if err := c.post(ctx, "/v1/eta/batch", body, &out); err != nil {
+		return Prediction{}, err
 	}
 	if len(out.Etas) != len(origins) {
 		return Prediction{}, fmt.Errorf("decode: got %d etas for %d origins", len(out.Etas), len(origins))
@@ -127,11 +146,13 @@ type Prediction struct {
 // Batcher is what the estimator needs from a client; tests swap in fakes.
 type Batcher interface {
 	Batch(ctx context.Context, pickup geo.Point, origins []Origin) (Prediction, error)
+	Pairs(ctx context.Context, pairs []Pair) ([]PairETA, error)
 }
 
 // Config controls the fallback estimator.
 type Config struct {
 	Timeout          time.Duration // per-call deadline for the ETA service
+	PairsTimeout     time.Duration // deadline for a whole matching batch; 0 = Timeout
 	FallbackSpeedKmh float64       // effective straight-line speed for the heuristic
 	// Optional: 24 speeds indexed by local NYC hour; overrides FallbackSpeedKmh.
 	// Evening peak is far slower than 4 am, so one constant is wrong most of the day.

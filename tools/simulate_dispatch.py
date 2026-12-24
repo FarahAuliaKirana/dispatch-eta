@@ -12,6 +12,12 @@ the trip record; only the assignment rule changes between runs.
              separates the cost of waiting from the gain of optimising
   greedy 2km greedy with SEARCH_RADIUS_KM=2 instead of 5: no new code in the
              service, riders without a close driver keep retrying
+  few N      a rider with fewer than N free drivers in range (of the 8 looked
+             up) waits for a 5 s batch, everyone else is matched at once
+  contended  like few 8, but only if more riders asked in the same area in the
+             last 5 s than there are free drivers in range, or if the last
+             batch left at least that many riders in the area without a driver
+             (this is the rule in the Go service)
 
 Decisions use the model's predicted ETA. The realised pickup time multiplies
 that prediction by an actual/predicted ratio drawn from the model's own March
@@ -47,7 +53,8 @@ RIDERS_PER_HOUR = 4000
 FLEETS = {"scarce": 1200, "balanced": 1500, "ample": 2200}
 # (rule, window s, radius km); the first one is the baseline
 POLICIES = [("greedy", 1, 5.0), ("greedy", 1, 2.0), ("greedy", 30, 5.0),
-            ("batch", 5, 5.0), ("batch", 10, 5.0), ("batch", 20, 5.0), ("batch", 30, 5.0)]
+            ("batch", 5, 5.0), ("batch", 10, 5.0), ("batch", 20, 5.0), ("batch", 30, 5.0),
+            ("few 4", 5, 5.0), ("few 8", 5, 5.0), ("contended", 5, 5.0)]
 NO_PAIR = 1e6        # cost of a pair that is not allowed
 
 _W: dict = {}        # per-process state
@@ -83,6 +90,8 @@ def simulate(trips: dict, drivers_xy: np.ndarray, eta, ratio, policy: str, windo
     drive = np.full(n, np.nan)
     wait = np.full(n, np.nan)
     pending: list[int] = []
+    adaptive = policy not in ("greedy", "batch")
+    unserved = np.empty((0, 2))  # pickups the last batch had no driver for
     nxt = 0
     t = 0
     while nxt < n or pending:
@@ -90,10 +99,12 @@ def simulate(trips: dict, drivers_xy: np.ndarray, eta, ratio, policy: str, windo
         while nxt < n and trips["t"][nxt] <= t:
             pending.append(nxt)
             nxt += 1
-        if t % window:
+        if t % window and not adaptive:
             continue
         pending = [r for r in pending if t - trips["t"][r] <= PATIENCE_S]
         free = np.flatnonzero(free_at <= t)
+        if adaptive and t % window == 0:
+            unserved = trips["pu"][pending]  # reduced below by those who get a driver
         if not pending or not len(free):
             continue
         riders = np.array(pending)
@@ -106,13 +117,27 @@ def simulate(trips: dict, drivers_xy: np.ndarray, eta, ratio, policy: str, windo
         dj = near.ravel()
         ok = dist[ri, dj] <= radius_km
         ri, dj = ri[ok], dj[ok]
+        if adaptive and t % window:  # between batches, serve only riders who see enough drivers
+            in_reach = np.bincount(ri, minlength=len(riders))
+            if policy == "contended":
+                # riders still waiting plus those already served in the last window
+                recent = np.arange(np.searchsorted(trips["t"], t - window), nxt)
+                asking = trips["pu"][np.union1d(riders, recent)]
+                near_count = lambda xy: (111.2 * np.hypot(p[:, None, 0] - xy[None, :, 0],
+                                                          (p[:, None, 1] - xy[None, :, 1]) * coslat) <= radius_km).sum(1)
+                left = near_count(unserved)
+                now = ((in_reach >= K) | (in_reach >= near_count(asking))) & ((left == 0) | (left < in_reach))
+            else:
+                now = in_reach >= int(policy.split()[1])
+            keep = now[ri]
+            ri, dj = ri[keep], dj[keep]
         if not len(ri):
             continue
         used, col = np.unique(dj, return_inverse=True)
         cost = np.full((len(riders), len(used)), NO_PAIR)
         cost[ri, col] = eta(np.hstack([q[dj], p[ri]]), t)
         waited = t - trips["t"][riders]
-        pairs = assign_greedy(cost) if policy == "greedy" else assign_batch(cost, waited)
+        pairs = assign_greedy(cost) if policy == "greedy" or (adaptive and t % window) else assign_batch(cost, waited)
         done = set()
         for i, j in pairs:
             r, d = int(riders[i]), int(free[used[j]])
@@ -122,6 +147,8 @@ def simulate(trips: dict, drivers_xy: np.ndarray, eta, ratio, policy: str, windo
             pos[d] = trips["do"][r]
             done.add(r)
         pending = [r for r in pending if r not in done]
+        if adaptive and t % window == 0:
+            unserved = trips["pu"][pending]
     scored = trips["t"] >= WARMUP_S
     served = scored & ~np.isnan(wait)
     return {
@@ -192,17 +219,19 @@ def main():
     ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--seeds", type=int, default=8)
+    ap.add_argument("--rules", nargs="*", help="only run these rules (plus the baseline) and update their rows in --out")
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
     npz = a.data.with_name("sim_cache.npz")
     prepare(a.data, npz)
-    jobs = [(f, *p, s) for s in range(a.seeds) for f in FLEETS for p in POLICIES]
+    policies = [p for i, p in enumerate(POLICIES) if i == 0 or not a.rules or p[0] in a.rules]
+    jobs = [(f, *p, s) for s in range(a.seeds) for f in FLEETS for p in policies]
     with ProcessPoolExecutor(a.workers, initializer=_init, initargs=(str(npz),)) as ex:
         res = dict(ex.map(_run, jobs))
 
     table = []
     for f in FLEETS:
-        for p, w, km in POLICIES:
+        for p, w, km in policies:
             runs = [res[(f, p, w, km, s)] for s in range(a.seeds)]
             base = [res[(f, *POLICIES[0], s)] for s in range(a.seeds)]
             row = {"fleet": f, "drivers": FLEETS[f], "policy": p, "window_s": w, "radius_km": km}
@@ -214,9 +243,13 @@ def main():
                 row[m + "_vs_greedy"] = round(float(diff.mean()), 2)
                 row[m + "_ci95"] = round(float(t_dist.ppf(0.975, len(diff) - 1) * diff.std(ddof=1) / np.sqrt(len(diff))), 2)
             table.append(row)
-            print(f"{f:9} {p:6} {w:2}s {km:.0f}km wait {row['mean_wait_s']:6.1f} ({row['mean_wait_s_vs_greedy']:+6.2f} +-{row['mean_wait_s_ci95']})"
+            print(f"{f:9} {p:9} {w:2}s {km:.0f}km wait {row['mean_wait_s']:6.1f} ({row['mean_wait_s_vs_greedy']:+6.2f} +-{row['mean_wait_s_ci95']})"
                   f"  drive {row['mean_drive_s']:6.1f} ({row['mean_drive_s_vs_greedy']:+6.2f})  p90 {row['p90_wait_s']:6.1f}"
                   f"  cancel {row['cancel_pct']:5.2f}% ({row['cancel_pct_vs_greedy']:+.2f} +-{row['cancel_pct_ci95']})", flush=True)
+    if a.rules and a.out.exists():
+        key = lambda r: (r["fleet"], r["policy"], r["window_s"], r["radius_km"])
+        rows = {key(r): r for r in json.loads(a.out.read_text())["results"]} | {key(r): r for r in table}
+        table = [rows[(f, *p)] for f in FLEETS for p in POLICIES if (f, *p) in rows]
     a.out.write_text(json.dumps({
         "setup": {"riders_per_hour": RIDERS_PER_HOUR, "scored": "riders arriving 18:00-19:00", "seeds": a.seeds,
                   "candidates": K, "patience_s": PATIENCE_S, "demand": "TLC yellow taxi trips, March 2015 weekdays"},

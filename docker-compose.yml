@@ -34,6 +34,8 @@ services:
       CANDIDATES: "8"
       SEARCH_RADIUS_KM: "5"
       DRIVER_MAX_AGE: "30s"
+      # how long riders wait to be matched together while drivers are scarce; 0s = never
+      BATCH_WINDOW: "${BATCH_WINDOW:-5s}"
     ports: ["8080:8080"]
     depends_on:
       redis: { condition: service_healthy }

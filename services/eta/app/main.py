@@ -6,6 +6,7 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -16,6 +17,7 @@ from .model import EtaModel, OutOfCoverage
 
 NYC = ZoneInfo("America/New_York")
 MAX_BATCH = 50
+MAX_PAIRS = 5000  # matcher: at most 500 waiting riders x 8 candidates
 
 REQUEST_LATENCY = Histogram(
     "eta_http_request_duration_seconds", "HTTP request latency", ["route", "status"],
@@ -55,6 +57,22 @@ class CandidateEta(BaseModel):
 class BatchResponse(BaseModel):
     model_version: str
     etas: list[CandidateEta]
+
+
+Lat = Annotated[float, Field(ge=-90, le=90)]
+Lon = Annotated[float, Field(ge=-180, le=180)]
+
+
+class PairsRequest(BaseModel):
+    pairs: list[tuple[Lat, Lon, Lat, Lon]] = Field(
+        min_length=1, max_length=MAX_PAIRS, description="[driver_lat, driver_lon, pickup_lat, pickup_lon]")
+    departure_time: datetime | None = None
+
+
+class PairsResponse(BaseModel):
+    model_version: str
+    eta_seconds: list[float | None] = Field(description="same order as pairs; null when a point is out of coverage")
+    eta_p90_seconds: list[float | None]
 
 
 def local_time(ts: datetime | None) -> datetime:
@@ -123,6 +141,19 @@ def create_app(model_dir: str | None = None) -> FastAPI:
                 for c, p in zip(req.candidates, preds)
             ],
         )
+
+    # Many riders at once, for batched matching.
+    @app.post("/v1/eta/pairs", response_model=PairsResponse)
+    def eta_pairs(req: PairsRequest):
+        model: EtaModel = app.state.model
+        start = time.perf_counter()
+        eta, p90 = model.predict_pairs(req.pairs, local_time(req.departure_time))
+        INFERENCE_LATENCY.observe(time.perf_counter() - start)
+        missing = eta.count(None)
+        PREDICTIONS.inc(len(eta) - missing)
+        if missing:
+            REJECTED.labels("out_of_coverage").inc(missing)
+        return PairsResponse(model_version=model.version, eta_seconds=eta, eta_p90_seconds=p90)
 
     return app
 

@@ -37,6 +37,7 @@ type Store interface {
 // Estimator returns ETAs and never fails (it falls back internally).
 type Estimator interface {
 	Estimate(ctx context.Context, pickup geo.Point, origins []eta.Origin) eta.Result
+	EstimatePairs(ctx context.Context, pairs []eta.Pair) []eta.PairETA
 }
 
 // Config tunes candidate search.
@@ -44,6 +45,9 @@ type Config struct {
 	RadiusKm     float64
 	Candidates   int
 	DriverMaxAge time.Duration
+	// BatchWindow is how long riders wait to be matched together when they
+	// outnumber the free drivers around them. 0 always matches at once.
+	BatchWindow time.Duration
 }
 
 // Match is the outcome of a successful assignment.
@@ -57,6 +61,7 @@ type Match struct {
 	FallbackReason string  `json:"fallback_reason,omitempty"`
 	ModelVersion   string  `json:"model_version,omitempty"`
 	Considered     int     `json:"candidates_considered"`
+	Batched        bool    `json:"batched,omitempty"`
 }
 
 // sourcePending marks a ride whose driver was claimed before its ETA was known.
@@ -68,20 +73,66 @@ type Service struct {
 	cfg   Config
 	log   *slog.Logger
 	now   func() time.Time
+
+	batch  *batcher // nil when BatchWindow is 0
+	demand *demand
 }
 
 func NewService(s Store, e Estimator, cfg Config, log *slog.Logger) *Service {
-	return &Service{store: s, eta: e, cfg: cfg, log: log, now: time.Now}
+	svc := &Service{store: s, eta: e, cfg: cfg, log: log, now: time.Now}
+	if cfg.BatchWindow > 0 {
+		svc.demand = newDemand()
+		svc.batch = &batcher{window: cfg.BatchWindow, flush: svc.resolve}
+	}
+	return svc
 }
 
-// Request creates a ride and assigns the best driver still free.
+// Request creates a ride and assigns a driver. While drivers are scarce the
+// rider first waits for the current batch to close.
 func (s *Service) Request(ctx context.Context, riderID string, pickup geo.Point) (*Match, error) {
-	return s.assign(ctx, newID(), riderID, pickup, nil)
+	if s.batch == nil {
+		return s.assign(ctx, newID(), riderID, pickup, nil)
+	}
+	who := riderID
+	if who == "" {
+		who = newID() // unnamed riders cannot be told apart, so each request counts
+	}
+	now := s.now()
+	asked := s.demand.record(who, pickup, now)
+	cands, err := s.nearby(ctx, pickup, nil)
+	if err != nil {
+		return nil, err
+	}
+	var m *Match
+	if s.scarce(len(cands), pickup, now) {
+		m, err = s.batch.wait(ctx, &waiter{riderID: riderID, pickup: pickup, asked: asked, done: make(chan answer, 1)})
+	} else {
+		m, err = s.assignFrom(ctx, newID(), riderID, pickup, cands)
+	}
+	if err == nil {
+		s.demand.served(who)
+	}
+	return m, err
 }
 
-// assign finds candidates, ranks them by ETA and claims the best one still free.
-// Drivers in rejected already turned this ride down and are not asked again.
-func (s *Service) assign(ctx context.Context, rideID, riderID string, pickup geo.Point, rejected []string) (*Match, error) {
+// scarce reports whether the riders around the pickup outnumber the free
+// drivers the search found (at most cfg.Candidates). Two signs count:
+//
+//   - fewer free drivers than riders who asked within the last window;
+//   - the latest batch left at least that many riders nearby without a driver.
+//
+// The second one keeps a shortage from hiding itself. Drivers freed while a
+// batch is open pile up until searches come back full, and new riders would
+// take them ahead of the riders already waiting.
+func (s *Service) scarce(free int, pickup geo.Point, now time.Time) bool {
+	left := s.demand.unservedNear(pickup, s.cfg.RadiusKm, now.Add(-2*s.cfg.BatchWindow))
+	if left > 0 && left >= free {
+		return true
+	}
+	return free < s.cfg.Candidates && s.demand.moreThan(free, pickup, s.cfg.RadiusKm, now.Add(-s.cfg.BatchWindow))
+}
+
+func (s *Service) nearby(ctx context.Context, pickup geo.Point, rejected []string) ([]store.Candidate, error) {
 	// search wider by the number of excluded drivers, so they do not use up the k slots
 	cands, err := s.store.Nearby(ctx, pickup, s.cfg.RadiusKm, s.cfg.Candidates+len(rejected), s.cfg.DriverMaxAge)
 	if err != nil {
@@ -92,6 +143,21 @@ func (s *Service) assign(ctx context.Context, rideID, riderID string, pickup geo
 		cands = slices.DeleteFunc(cands, func(c store.Candidate) bool { return slices.Contains(rejected, c.DriverID) })
 		cands = cands[:min(len(cands), s.cfg.Candidates)]
 	}
+	return cands, nil
+}
+
+// assign gives the ride the best driver free right now. Drivers in rejected
+// already turned this ride down and are not asked again.
+func (s *Service) assign(ctx context.Context, rideID, riderID string, pickup geo.Point, rejected []string) (*Match, error) {
+	cands, err := s.nearby(ctx, pickup, rejected)
+	if err != nil {
+		return nil, err
+	}
+	return s.assignFrom(ctx, rideID, riderID, pickup, cands)
+}
+
+// assignFrom ranks candidates by ETA and claims the best one still free.
+func (s *Service) assignFrom(ctx context.Context, rideID, riderID string, pickup geo.Point, cands []store.Candidate) (*Match, error) {
 	metrics.Candidates.Observe(float64(len(cands)))
 	if len(cands) == 0 {
 		metrics.Matches.WithLabelValues("no_driver").Inc()
@@ -135,7 +201,7 @@ func (s *Service) assign(ctx context.Context, rideID, riderID string, pickup geo
 		if !ok {
 			continue
 		}
-		return s.matched(rideID, cands[i], res, i, len(cands)), nil
+		return s.matched(rideID, cands[i], res.At(i), len(cands)), nil
 	}
 	metrics.Matches.WithLabelValues("lost_race").Inc()
 	return nil, ErrNoDriver
@@ -155,7 +221,7 @@ func (s *Service) claimThenEstimate(ctx context.Context, rideID, riderID string,
 		return nil, ErrNoDriver
 	}
 	res := s.eta.Estimate(ctx, pickup, origins)
-	m := s.matched(ride.ID, c, res, 0, 1)
+	m := s.matched(ride.ID, c, res.At(0), 1)
 	ride.ETASeconds, ride.ETAP90Seconds, ride.ETASource = m.ETASeconds, m.ETAP90Seconds, m.ETASource
 	ride.FallbackReason, ride.ModelVersion = m.FallbackReason, m.ModelVersion
 	// The driver is already assigned, so a failed write must not fail the ride;
@@ -166,22 +232,20 @@ func (s *Service) claimThenEstimate(ctx context.Context, rideID, riderID string,
 	return m, nil
 }
 
-// matched records a successful assignment of cands[i] and builds the response.
-func (s *Service) matched(rideID string, c store.Candidate, res eta.Result, i, considered int) *Match {
+// matched records a successful assignment and builds the response.
+func (s *Service) matched(rideID string, c store.Candidate, e eta.PairETA, considered int) *Match {
 	m := &Match{
 		RideID:         rideID,
 		DriverID:       c.DriverID,
-		ETASeconds:     res.Seconds[i],
+		ETASeconds:     e.Seconds,
+		ETAP90Seconds:  e.P90Seconds,
 		DistanceKm:     c.DistanceKm,
-		ETASource:      res.Source,
-		FallbackReason: res.FallbackReason,
-		ModelVersion:   res.ModelVersion,
+		ETASource:      e.Source,
+		FallbackReason: e.FallbackReason,
+		ModelVersion:   e.ModelVersion,
 		Considered:     considered,
 	}
-	if res.P90Seconds != nil {
-		m.ETAP90Seconds = res.P90Seconds[i]
-	}
-	metrics.Matches.WithLabelValues("matched_" + res.Source).Inc()
+	metrics.Matches.WithLabelValues("matched_" + e.Source).Inc()
 	// Prediction log: joined with eta_outcome on ride_id for offline evaluation.
 	s.log.Info("eta_prediction", "ride_id", rideID, "driver_id", m.DriverID,
 		"eta_s", m.ETASeconds, "eta_p90_s", m.ETAP90Seconds, "eta_source", m.ETASource, "model_version", m.ModelVersion,
