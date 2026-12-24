@@ -1,15 +1,16 @@
 // The guide shown on the first visit. Each step points at one thing and moves
-// on by itself once the visitor has done it. Steps with `hold` stop the traffic,
+// on by itself once the visitor has done it. Next does it for them: with `press`
+// it clicks the thing pointed at. Steps with `hold` stop the traffic,
 // so there is time to read before the cab arrives.
 const GUIDE = [
   { title: 'See how a cab gets picked', next: 'Start the guide', skip: 'Explore on my own',
     text: 'You ask for a ride, a matching service picks the cab, and a trained model predicts the pickup time. Both are really running; the cabs and streets are a simulation. The guide takes about two minutes.' },
-  { at: '#places button', title: '1. Ask for a ride', text: 'Click <b>Times Square</b>.', done: () => mine && mine.cab && $('cands').children.length },
-  { at: '#why', hold: true, needsRide: true, title: '2. Why this cab?', next: 'Got it',
+  { at: '#places button', press: true, title: 'Ask for a ride', text: 'Press <b>Next</b> to ask for a cab at Times Square, or click it yourself.', done: () => mine && mine.cab && $('cands').children.length },
+  { at: '#why', hold: true, needsRide: true, title: 'Why this cab?',
     text: 'These are the free cabs near you, sorted by predicted pickup time. The fastest one gets the ride, even if another is closer. Grey cabs on the map already have a rider.' },
-  { at: '#reject', hold: true, needsRide: true, title: '3. The driver can refuse', text: 'Click <b>Cab says no</b>. The service then asks the next cab.', done: () => mine && mine.no.size && mine.cab },
-  { at: '#rush', title: '4. More riders than cabs', text: 'Another cab is on its way to you. Now the hard case: click <b>Simulate rush hour</b>.', done: () => rush },
-  { at: '#scene', title: '5. Watch the steps', text: 'Instead of first come, first served, requests are collected for up to 5 seconds and matched together. This takes about a minute.', done: () => !rush },
+  { at: '#reject', press: true, hold: true, needsRide: true, title: 'The driver can refuse', text: 'Press <b>Next</b> to have this driver say no. The service then asks the next cab.', done: () => mine && mine.no.size && mine.cab },
+  { at: '#rush', press: true, title: 'More riders than cabs', text: 'Now the hard case: 12 riders, but only 8 cabs. Press <b>Next</b> to start the rush hour.', done: () => rush },
+  { at: '#scene', title: 'Watch the steps', text: 'Instead of first come, first served, requests are collected for up to 5 seconds and matched together. This takes about a minute. You can wait for the result or press <b>Next</b>.', done: () => !rush },
   { title: 'Now try it yourself', next: 'Explore', text: 'Click any street to ask for a ride there. New riders keep appearing every few seconds, like in a real city. The <b>?</b> button brings this guide back.' },
 ];
 let guideAt = -1;
@@ -23,9 +24,10 @@ function guideTo(n) {
   const g = GUIDE[n];
   if (g.at === '#why') $('why').open = true;
   else if (innerWidth <= 760) $('why').open = false; // keeps the buttons below it on screen
+  $('guideStep').textContent = g.at ? `Step ${n} of ${GUIDE.length - 2}` : '';
   $('guideTitle').textContent = g.title;
   $('guideText').innerHTML = g.text; // fixed texts from the list above
-  $('guideNext').hidden = !g.next; $('guideNext').textContent = g.next || '';
+  $('guideNext').disabled = false; $('guideNext').textContent = g.next || 'Next';
   $('guideSkip').hidden = n === GUIDE.length - 1; $('guideSkip').textContent = g.skip || 'Skip the guide';
   if (g.at) document.querySelector(g.at).classList.add('spot');
   placeGuide();
@@ -53,7 +55,15 @@ function guideTick() {
 }
 
 function startGuide() {
-  $('guideNext').onclick = () => guideTo(guideAt + 1);
+  $('guideNext').onclick = () => {
+    const g = GUIDE[guideAt];
+    if (!g.press) return guideTo(guideAt + 1);
+    $('guideNext').disabled = true; // until guideTick sees that it is done
+    $('guideNext').textContent = 'One moment…';
+    document.querySelector(g.at).click();
+    const at = guideAt;
+    setTimeout(() => { if (guideAt === at) guideTo(at); }, 10000); // no answer: offer it again
+  };
   $('guideSkip').onclick = () => guideTo(GUIDE.length);
   $('help').onclick = async () => { if (rush) $('rush').click(); await cancelMine(); guideTo(0); };
   let seen = null;

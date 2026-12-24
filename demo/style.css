@@ -82,11 +82,12 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--blue); ou
 #help:hover { background: var(--line); }
 #guide { position: absolute; z-index: 10; left: 50%; top: 50%; width: 320px; padding: 18px 20px; border-radius: 18px; background: var(--ink); color: #fff; box-shadow: 0 14px 44px rgba(23, 25, 31, .38); }
 #guide:not(.beside) { transform: translate(-50%, -50%); width: 380px; max-width: calc(100% - 28px); padding: 24px; }
+#guideStep { display: block; margin-bottom: 3px; font-size: 12px; font-weight: 700; color: #aab0bb; } #guideStep:empty { display: none; }
 #guide > b { font-size: 17px; font-weight: 800; letter-spacing: -.01em; } #guide:not(.beside) > b { font-size: 22px; }
 #guide p { margin: 7px 0 14px; font-size: 14px; line-height: 1.55; color: #cfd3da; } #guide p b { color: var(--cab); }
 #guide div { display: flex; gap: 6px; align-items: center; }
 #guide button { padding: 10px 15px; border-radius: 11px; font-size: 13.5px; font-weight: 700; } #guideNext { background: var(--cab); color: var(--ink); }
-#guideSkip { background: none; color: #aab0bb; } #guideNext[hidden] + #guideSkip { margin-left: -15px; } #guideSkip:hover { color: #fff; }
+#guideSkip { background: none; color: #aab0bb; } #guideNext:disabled { opacity: .6; } #guideSkip:hover { color: #fff; }
 #guide.beside::before { content: ""; position: absolute; top: 26px; width: 14px; height: 14px; background: var(--ink); transform: rotate(45deg); }
 #guide.right-of::before { left: -6px; } #guide.left-of::before { right: -6px; }
 .spot { outline: 3px solid var(--blue) !important; outline-offset: 2px; animation: spot 1.2s ease-in-out infinite alternate; }
