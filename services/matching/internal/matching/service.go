@@ -26,6 +26,7 @@ type Store interface {
 	Nearby(ctx context.Context, p geo.Point, radiusKm float64, k int, maxAge time.Duration) ([]store.Candidate, error)
 	Claim(ctx context.Context, ride store.Ride) (bool, error)
 	SetPrediction(ctx context.Context, ride store.Ride) error
+	SetTrip(ctx context.Context, rideID string, t store.Trip) error
 	MarkArrived(ctx context.Context, rideID string, at time.Time) (*store.Ride, bool, error)
 	Complete(ctx context.Context, rideID string, dropoff geo.Point) error
 	GetRide(ctx context.Context, rideID string) (*store.Ride, error)
@@ -62,6 +63,15 @@ type Match struct {
 	ModelVersion   string  `json:"model_version,omitempty"`
 	Considered     int     `json:"candidates_considered"`
 	Batched        bool    `json:"batched,omitempty"`
+	Trip           *Trip   `json:"trip,omitempty"`
+}
+
+// Trip tells the rider how long the drive from the pickup to the destination takes.
+type Trip struct {
+	Dropoff       geo.Point `json:"dropoff"`
+	ETASeconds    float64   `json:"eta_seconds"`
+	ETAP90Seconds float64   `json:"eta_p90_seconds,omitempty"`
+	ETASource     string    `json:"eta_source"`
 }
 
 // sourcePending marks a ride whose driver was claimed before its ETA was known.
@@ -232,6 +242,23 @@ func (s *Service) claimThenEstimate(ctx context.Context, rideID, riderID string,
 	return m, nil
 }
 
+// AddTrip estimates the drive from the pickup to the destination and adds it to
+// a ride that was just matched. It runs after the match, so riders who retry
+// because no driver is free do not spend model calls on their trip.
+func (s *Service) AddTrip(ctx context.Context, m *Match, pickup, dropoff geo.Point) {
+	// EstimatePairs, because a destination the model does not cover must not
+	// count as a failed call and open the circuit breaker.
+	e := s.eta.EstimatePairs(ctx, []eta.Pair{{Driver: pickup, Pickup: dropoff}})[0]
+	if e.FallbackReason != "" {
+		metrics.ETAFallbacks.WithLabelValues(e.FallbackReason).Inc()
+	}
+	m.Trip = &Trip{Dropoff: dropoff, ETASeconds: e.Seconds, ETAP90Seconds: e.P90Seconds, ETASource: e.Source}
+	// The driver is already on the way, so a failed write must not fail the ride.
+	if err := s.store.SetTrip(context.WithoutCancel(ctx), m.RideID, store.Trip(*m.Trip)); err != nil {
+		s.log.Error("trip_store_failed", "ride_id", m.RideID, "error", err.Error())
+	}
+}
+
 // matched records a successful assignment and builds the response.
 func (s *Service) matched(rideID string, c store.Candidate, e eta.PairETA, considered int) *Match {
 	m := &Match{
@@ -361,6 +388,7 @@ type RideView struct {
 	ETASeconds    float64 `json:"eta_seconds,omitempty"`
 	ETAP90Seconds float64 `json:"eta_p90_seconds,omitempty"`
 	ETASource     string  `json:"eta_source,omitempty"`
+	Trip          *Trip   `json:"trip,omitempty"`
 }
 
 // Ride returns the current state of a ride. Driver and ETA are left out when no
@@ -371,6 +399,10 @@ func (s *Service) Ride(ctx context.Context, rideID string) (*RideView, error) {
 		return nil, err
 	}
 	v := &RideView{RideID: rideID, Status: r.Status}
+	if r.Trip != nil {
+		t := Trip(*r.Trip)
+		v.Trip = &t
+	}
 	switch r.Status {
 	case store.StatusAssigned, store.StatusArrived, store.StatusCompleted:
 		v.DriverID, v.ETASeconds, v.ETAP90Seconds, v.ETASource = r.DriverID, r.ETASeconds, r.ETAP90Seconds, r.ETASource

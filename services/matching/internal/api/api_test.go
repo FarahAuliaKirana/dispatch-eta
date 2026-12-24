@@ -63,6 +63,10 @@ func (f fakeMatcher) Request(context.Context, string, geo.Point) (*matching.Matc
 	return f.m, f.err
 }
 
+func (f fakeMatcher) AddTrip(_ context.Context, m *matching.Match, _, dropoff geo.Point) {
+	m.Trip = &matching.Trip{Dropoff: dropoff, ETASeconds: 600, ETASource: "model"}
+}
+
 func (f fakeMatcher) Arrived(_ context.Context, id string) (*matching.Outcome, error) {
 	if id == "missing" {
 		return nil, store.ErrRideNotFound
@@ -273,5 +277,25 @@ func TestCancelRejectAndRideStatusCodes(t *testing.T) {
 		if rec := do(t, c.h, c.method, c.path, c.body); rec.Code != c.want {
 			t.Errorf("%s %s %s: got %d want %d", c.method, c.path, c.body, rec.Code, c.want)
 		}
+	}
+}
+
+func TestRideWithDestination(t *testing.T) {
+	for _, tc := range []struct {
+		name, dropoff string
+		code          int
+		trip          bool
+	}{
+		{"no destination", ``, 201, false},
+		{"destination", `,"dropoff":{"lat":40.7506,"lon":-73.9925}`, 201, true},
+		{"destination out of range", `,"dropoff":{"lat":140,"lon":-73.9925}`, 400, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := New(&fakeLocations{}, fakeMatcher{m: &matching.Match{RideID: "r1", DriverID: "d1"}}, newIdem(), quiet).Handler()
+			rec := do(t, h, "POST", "/v1/rides", `{"rider_id":"u1","pickup":{"lat":40.758,"lon":-73.9855}`+tc.dropoff+`}`)
+			if got := strings.Contains(rec.Body.String(), `"trip"`); rec.Code != tc.code || got != tc.trip {
+				t.Fatalf("code %d want %d, trip %v want %v (%s)", rec.Code, tc.code, got, tc.trip, rec.Body)
+			}
+		})
 	}
 }

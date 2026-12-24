@@ -59,6 +59,15 @@ func (f *fakeStore) Cancel(context.Context, string) (string, error) {
 func (f *fakeStore) Reject(context.Context, string, string) (*store.Ride, []string, bool, error) {
 	return nil, nil, false, store.ErrRideNotFound
 }
+func (f *fakeStore) SetTrip(_ context.Context, id string, t store.Trip) error {
+	for i := range f.rides {
+		if f.rides[i].ID == id {
+			f.rides[i].Trip = &t
+			return nil
+		}
+	}
+	return store.ErrRideNotFound
+}
 func (f *fakeStore) MarkNoDriver(context.Context, string) error { return nil }
 
 func (f *fakeStore) Nearby(context.Context, geo.Point, float64, int, time.Duration) ([]store.Candidate, error) {

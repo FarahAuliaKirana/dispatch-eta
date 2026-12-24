@@ -34,6 +34,7 @@ type IdempotencyStore interface {
 // Matcher assigns rides and tracks them until the driver is free again.
 type Matcher interface {
 	Request(ctx context.Context, riderID string, pickup geo.Point) (*matching.Match, error)
+	AddTrip(ctx context.Context, m *matching.Match, pickup, dropoff geo.Point)
 	Arrived(ctx context.Context, rideID string) (*matching.Outcome, error)
 	Complete(ctx context.Context, rideID string, dropoff geo.Point) error
 	Cancel(ctx context.Context, rideID string) error
@@ -110,12 +111,14 @@ func (s *Server) postLocation(w http.ResponseWriter, r *http.Request) {
 type rideBody struct {
 	RiderID string     `json:"rider_id"`
 	Pickup  *geo.Point `json:"pickup"`
+	Dropoff *geo.Point `json:"dropoff"` // optional
 }
 
 func (s *Server) postRide(w http.ResponseWriter, r *http.Request) {
 	var b rideBody
-	if err := decode(r, &b); err != nil || b.Pickup == nil || !b.Pickup.Valid() || len(b.RiderID) > 64 {
-		writeErr(w, http.StatusBadRequest, "body must be {rider_id, pickup: {lat, lon}}")
+	if err := decode(r, &b); err != nil || b.Pickup == nil || !b.Pickup.Valid() || len(b.RiderID) > 64 ||
+		(b.Dropoff != nil && !b.Dropoff.Valid()) {
+		writeErr(w, http.StatusBadRequest, "body must be {rider_id, pickup: {lat, lon}, dropoff?: {lat, lon}}")
 		return
 	}
 
@@ -158,6 +161,9 @@ func (s *Server) postRide(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("match_failed", "rider_id", b.RiderID, "error", err.Error())
 		writeErr(w, http.StatusServiceUnavailable, "matching unavailable")
 	default:
+		if b.Dropoff != nil {
+			s.matcher.AddTrip(r.Context(), m, *b.Pickup, *b.Dropoff)
+		}
 		s.log.Info("ride_matched", "ride_id", m.RideID, "rider_id", b.RiderID, "driver_id", m.DriverID,
 			"eta_s", m.ETASeconds, "eta_source", m.ETASource)
 		body, _ := json.Marshal(m)

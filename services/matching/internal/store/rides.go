@@ -47,6 +47,16 @@ type Ride struct {
 	FallbackReason string
 	ModelVersion   string
 	Pickup         geo.Point
+	Trip           *Trip // nil when the rider named no destination
+}
+
+// Trip is the drive from the pickup to the rider's destination and what was
+// predicted for it. It does not depend on the driver, so it outlives a rejection.
+type Trip struct {
+	Dropoff       geo.Point
+	ETASeconds    float64
+	ETAP90Seconds float64 // 0 when unknown
+	ETASource     string
 }
 
 func rideKey(id string) string       { return "ride:" + id }
@@ -103,6 +113,12 @@ func (r *Redis) SetPrediction(ctx context.Context, ride Ride) error {
 		"fallback_reason", ride.FallbackReason, "model_version", ride.ModelVersion).Err()
 }
 
+// SetTrip stores the destination of a ride that was just assigned.
+func (r *Redis) SetTrip(ctx context.Context, id string, t Trip) error {
+	return r.rdb.HSet(ctx, rideKey(id), "dropoff_lat", fmtF(t.Dropoff.Lat), "dropoff_lon", fmtF(t.Dropoff.Lon),
+		"trip_eta_s", fmtF(t.ETASeconds), "trip_eta_p90_s", fmtF(t.ETAP90Seconds), "trip_eta_source", t.ETASource).Err()
+}
+
 // GetRide reads a ride.
 func (r *Redis) GetRide(ctx context.Context, id string) (*Ride, error) {
 	h, err := r.rdb.HGetAll(ctx, rideKey(id)).Result()
@@ -120,6 +136,10 @@ func (r *Redis) GetRide(ctx context.Context, id string) (*Ride, error) {
 	}
 	if v, ok := h["arrived_ms"]; ok {
 		ride.ArrivedAt = fromMs(v)
+	}
+	if v, ok := h["dropoff_lat"]; ok {
+		ride.Trip = &Trip{Dropoff: geo.Point{Lat: f64(v), Lon: f64(h["dropoff_lon"])}, ETASeconds: f64(h["trip_eta_s"]),
+			ETAP90Seconds: f64(h["trip_eta_p90_s"]), ETASource: h["trip_eta_source"]}
 	}
 	return ride, nil
 }
