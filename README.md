@@ -177,6 +177,55 @@ on all threads of a busy laptop, no candidate met the budget, and it fell
 back to picking the most accurate model, the 600-tree one. It now measures
 one thread, as served, and stops with an error if nothing fits.
 
+### Greedy or batched matching? A simulation
+
+The service is greedy: each rider takes the best driver available at that
+moment. The usual alternative collects riders for a few seconds and solves one
+assignment problem.
+[`tools/simulate_dispatch.py`](tools/simulate_dispatch.py) compares them on
+March 2015 weekday trips, 4,000 riders per hour, 18:00 to 19:00, with the ETA
+model making the decisions and its own March errors added to the realised
+pickup times. Every rule sees the same riders, drivers and errors. Values are
+means over 8 draws; the ± is a 95% interval on the paired difference from
+greedy.
+
+| Fleet | Rule | Mean wait to pickup | Change in wait | Driver time to pickup | Riders who cancel |
+|---|---|---:|---:|---:|---:|
+| scarce (1,200) | greedy, 5 km (today) | 1,037 s | | 871 s | 28.0% |
+| | greedy, 2 km | 735 s | −302 ± 26 s | 553 s | 20.7% |
+| | batch 5 s | 402 s | −635 ± 41 s | 315 s | 7.1% |
+| | **batch 30 s** | **366 s** | **−671 ± 38 s** | 277 s | **6.3%** |
+| balanced (1,500) | greedy, 5 km (today) | 314 s | | 310 s | 2.7% |
+| | greedy, 2 km | 318 s | +4 ± 12 s | 309 s | 3.4% |
+| | batch 5 s | 292 s | −22 ± 9 s | 286 s | 2.7% |
+| | **batch 30 s** | **266 s** | **−49 ± 27 s** | 247 s | 2.7% |
+| ample (2,200) | greedy, 5 km (today) | 131 s | | 126 s | 2.6% |
+| | greedy, 2 km | 121 s | −9 ± 2 s | 117 s | 3.3% |
+| | batch 5 s | 129 s | −1 ± 2 s | 123 s | 2.6% |
+| | batch 30 s | 139 s | +9 ± 2 s | 121 s | 2.6% |
+
+Wait counts riders who were picked up, and riders who cancel after 5 minutes
+are in the last column. All rules, including greedy with a 30 s window, are in
+[`docs/simulation.json`](docs/simulation.json).
+
+- **With enough drivers, batching buys nothing.** A 5 s window is within noise
+  of greedy, and a 30 s window makes riders wait longer than it saves.
+- **When drivers are scarce, greedy collapses.** A freed driver goes to the
+  rider first in line even if that rider is far away, the long pickup keeps
+  the driver off the road, and the shortage gets worse. Batching gives the
+  driver to a nearby rider. Most of the gain comes with a window of only 5 s.
+- **Shrinking the greedy radius to 2 km** is a config change and recovers
+  about half of the wait gain under scarcity, but costs 0.7 points more
+  cancellations when supply is fine.
+
+So the next version of the matcher should batch only when riders outnumber
+nearby drivers. That is not built yet.
+
+What the simulation leaves out: drivers never reposition, reject or go
+offline, riders have one fixed patience, waiting riders are served in arrival
+order under greedy (the real service serves whoever retries first), and the
+three fleet sizes were picked to show the three regimes, not taken from data.
+
 ### Load tests (k6)
 
 [`loadtest/dispatch.js`](loadtest/dispatch.js) runs two open-model scenarios
@@ -240,6 +289,7 @@ for 5 seconds. Three changes fixed it:
 | Circuit breaker on failure ratio with a half-open probe | A ratio over the last 20 calls ignores sparse failures; one probe after the cooldown tests recovery without sending every in-flight ride to a dead service | Recovery is detected at most one cooldown (2 s) late |
 | Timeout + heuristic fallback, never an error | A rider should get a driver even when the ML tier is down; a rough ETA is better than no match | The fallback ranks by straight-line distance, which is wrong across rivers and highways |
 | Fallback reason as a metric label and a JSON log line | `timeout`, `http_5xx`, `http_4xx`, `connection_error`, `bad_response` and `circuit_open` need different fixes | Label set is closed, so cardinality stays bounded |
+| Greedy matching per request | Stateless, answers in ~10 ms, and as good as batching when supply is ample | Much worse than batching when drivers are scarce; see the simulation |
 | Rank by ETA, claim in rank order | The nearest driver is often not the fastest; walking down the list handles lost races without an error | Under heavy contention a rider can lose all k candidates and get a 404 while drivers further away are still free (the concurrency test shows it) |
 | Train on 2015 coordinates instead of 2024 zones | Zone-level features cannot separate drivers a few hundred metres apart, which is the only question the matcher asks | Traffic has changed since 2015, so absolute ETAs are dated; the ranking matters more here |
 | Same `build_features` for training and serving | Removes a whole class of train/serve skew bugs | Training pays for a small amount of per-row work it could vectorise further |
@@ -314,7 +364,7 @@ cd services/eta && pip install -r requirements-dev.txt && pytest
 | `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first |
 | `internal/store` (real Redis) | radius and ordering; offline drivers excluded; stale drivers skipped and evicted; 32 concurrent claims on one driver produce exactly one winner |
 | `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver |
-| `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
+| `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; greedy and batch assignment in the simulation; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs gofmt, vet
 and the Go tests with `-race` against a Redis service container, then pytest,
@@ -344,4 +394,5 @@ services/matching/   Go: cmd/matching, internal/{api,matching,eta,store,geo,metr
 services/eta/        FastAPI app/, training/, model/ (artifact + metrics), tests/
 deploy/              Prometheus scrape config, Grafana datasource + dashboard
 loadtest/            k6 script and recorded results
+tools/               candidate probe and dispatch simulation
 ```
