@@ -5,13 +5,14 @@
 const GUIDE = [
   { title: 'See how a cab gets picked', next: 'Start the guide', skip: 'Explore on my own',
     text: 'You ask for a ride, a matching service picks the cab, and a trained model predicts the pickup time. Both are really running; the cabs and streets are a simulation. The guide takes about two minutes.' },
-  { at: '#places button', press: true, title: 'Ask for a ride', text: 'Press <b>Next</b> to ask for a cab at Times Square, or click it yourself.', done: () => mine && mine.cab && $('cands').children.length },
+  { at: '#places button', press: true, title: 'Where are you?', text: 'Press <b>Next</b> to be picked up at Times Square, or click it yourself.', done: () => mine },
+  { at: '#places button:nth-child(2)', press: true, title: 'Where do you want to go?', text: 'Press <b>Next</b> to go to Grand Central. That sends the request for a cab.', done: () => mine && mine.cab && $('cands').children.length },
   { at: '#why', hold: true, needsRide: true, title: 'Why this cab?',
     text: 'These are the free cabs near you, sorted by predicted pickup time. The fastest one gets the ride, even if another is closer. Grey cabs on the map already have a rider.' },
   { at: '#reject', press: true, hold: true, needsRide: true, title: 'The driver can refuse', text: 'Press <b>Next</b> to have this driver say no. The service then asks the next cab.', done: () => mine && mine.no.size && mine.cab },
   { at: '#rush', press: true, title: 'More riders than cabs', text: 'Now the hard case: 12 riders, but only 8 cabs. Press <b>Next</b> to start the rush hour.', done: () => rush },
   { at: '#scene', title: 'Watch the steps', text: 'Instead of first come, first served, requests are collected for up to 5 seconds and matched together. This takes about a minute. You can wait for the result or press <b>Next</b>.', done: () => !rush },
-  { title: 'Now try it yourself', next: 'Explore', text: 'Click any street to ask for a ride there. New riders keep appearing every few seconds, like in a real city. The <b>?</b> button brings this guide back.' },
+  { title: 'Now try it yourself', next: 'Explore', text: 'Click any street to be picked up there, then click where you want to go. Your cab picks you up and takes you to the destination. New riders keep appearing every few seconds, like in a real city. The <b>?</b> button brings this guide back.' },
 ];
 let guideAt = -1;
 const holding = () => guideAt >= 0 && !!GUIDE[guideAt].hold;
@@ -49,7 +50,7 @@ function placeGuide() {
 function guideTick() {
   if (guideAt < 0) return;
   const g = GUIDE[guideAt];
-  if (g.needsRide && !mine) guideTo(4); // cancelled, or nobody was left to ask
+  if (g.needsRide && !mine) guideTo(GUIDE.findIndex((s) => s.at === '#rush')); // cancelled, or nobody was left to ask
   else if (g.done && g.done()) guideTo(guideAt + 1);
   else placeGuide();
 }

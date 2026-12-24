@@ -14,8 +14,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #eceeeb; }
 .brand h1 { margin: 0; font-size: 15px; font-weight: 800; }
 .checker { width: 24px; height: 24px; border-radius: 7px; background: conic-gradient(var(--ink) 25%, var(--cab) 0 50%, var(--ink) 0 75%, var(--cab) 0) 0 0 / 12px 12px; }
 .status { margin-left: auto; padding: 5px 11px; border-radius: 99px; font-size: 12px; font-weight: 700; background: var(--fill); }
-[data-s="assigned"] .status { background: var(--cab); }
-[data-s="waiting"] .status { background: #e2ecff; color: #1a4db3; }
+:is([data-s="assigned"], [data-s="riding"]) .status { background: var(--cab); }
+:is([data-s="waiting"], [data-s="plan"]) .status { background: #e2ecff; color: #1a4db3; }
 [data-s="failed"] .status { background: #fde7e4; color: #a82417; }
 .title { margin-top: 18px; font-size: 26px; font-weight: 800; letter-spacing: -.025em; line-height: 1.2; }
 #detail { margin: 5px 0 0; font-size: 14px; line-height: 1.5; color: var(--soft); }
@@ -27,13 +27,13 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--blue); ou
 #places button:hover { background: var(--fill); }
 #places button::before { content: ""; grid-row: span 2; width: 34px; height: 34px; align-self: center; border-radius: 50%; background: radial-gradient(circle, #fff 0 4px, var(--ink) 4.5px 11px, var(--fill) 11.5px); }
 #places b { font-size: 14px; font-weight: 700; } #places span { font-size: 12.5px; color: var(--soft); }
-#ride:is([data-s="waiting"], [data-s="assigned"]) #places { display: none; }
+#ride:is([data-s="waiting"], [data-s="assigned"], [data-s="riding"]) #places { display: none; }
 
 #progress { height: 5px; margin-top: 16px; border-radius: 9px; background: var(--line); overflow: hidden; }
 #progress i { display: block; height: 100%; width: 0; border-radius: 9px; background: var(--ink); }
 [data-s="waiting"] #progress i { width: 35%; background: var(--blue); animation: seek 1.3s ease-in-out infinite alternate; }
 @keyframes seek { from { transform: translateX(0); } to { transform: translateX(186%); } }
-#ride:not([data-s="waiting"], [data-s="assigned"]) #progress, #ride:not([data-s="assigned"]) :is(#driver, #why) { display: none; }
+#ride:not([data-s="waiting"], [data-s="assigned"], [data-s="riding"]) #progress, #ride:not([data-s="assigned"], [data-s="riding"]) :is(#driver, #trip), #ride:not([data-s="assigned"]) #why { display: none; }
 
 #driver { display: flex; align-items: center; gap: 14px; margin-top: 16px; }
 #driver svg { width: 84px; flex: none; }
@@ -41,6 +41,8 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--blue); ou
 .plate { padding: 5px 10px; border-radius: 7px; font-size: 15px; font-weight: 800; letter-spacing: .05em; background: var(--cab); }
 #driver .plate { margin-left: auto; }
 
+#trip { margin: 14px 0 0; padding-left: 20px; position: relative; font-size: 14px; font-weight: 600; }
+#trip::before { content: ""; position: absolute; left: 2px; top: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--red); }
 #why { margin-top: 16px; padding: 12px 14px; border-radius: 14px; background: var(--fill); }
 #why summary { font-size: 13.5px; font-weight: 700; cursor: pointer; }
 #reason { margin: 6px 0 0; font-size: 13px; line-height: 1.45; color: var(--soft); }

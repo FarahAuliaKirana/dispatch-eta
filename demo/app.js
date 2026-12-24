@@ -7,7 +7,7 @@ const TIMES_SQUARE = { lat: 40.758, lon: -73.9855 };
 
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+const mmss = (s) => `${Math.floor(Math.round(s) / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
 // Starts with the time, so of two open pages the newer one has the larger id.
 const session = Date.now().toString(36) + Math.random().toString(36).slice(2, 5).padEnd(3, '0');
 
@@ -74,19 +74,19 @@ const tone = (c) => (mine && mine.cab === c ? 'mine' : c.busy ? 'busy' : c.off ?
 const riders = new Set();
 let mine = null;
 
-const PIN = '<span></span><svg viewBox="0 0 38 48"><path d="M19 47C15 38 3 31 3 18a16 16 0 0 1 32 0c0 13-12 20-16 29z" fill="#17191f"/><circle cx="19" cy="18" r="7" fill="#ffc61a"/></svg>';
+const PIN = (color, dot) => `<span></span><svg viewBox="0 0 38 48"><path d="M19 47C15 38 3 31 3 18a16 16 0 0 1 32 0c0 13-12 20-16 29z" fill="${color}"/><circle cx="19" cy="18" r="7" fill="${dot}"/></svg>`;
 
 // Riders stand on a street, so their cab can drive right up to them.
 function addRider(at, you) {
   const node = nearestNode(at), p = { lat: nodes[node].lat, lon: nodes[node].lon }, el = document.createElement('div');
-  el.className = you ? 'pin wait' : 'rider wait';
-  if (you) { el.innerHTML = PIN; el.firstChild.textContent = 'Pickup'; }
-  const r = { name: `${session}-r${Math.random().toString(36).slice(2, 8)}`, you, p, node, el, waiting: true, over: false, no: new Set() };
+  el.className = you ? 'pin' : 'rider wait';
+  if (you) { el.innerHTML = PIN('#17191f', '#ffc61a'); el.firstChild.textContent = 'Pickup'; }
+  const r = { name: `${session}-r${Math.random().toString(36).slice(2, 8)}`, you, p, node, el, waiting: !you, over: false, no: new Set() };
   r.marker = new maplibregl.Marker({ element: el, anchor: you ? 'bottom' : 'center' }).setLngLat([p.lon, p.lat]).addTo(map);
   riders.add(r);
   return r;
 }
-function removeRider(r) { r.over = true; r.waiting = false; r.marker.remove(); riders.delete(r); }
+function removeRider(r) { r.over = true; r.waiting = false; r.marker.remove(); if (r.flag) r.flag.remove(); riders.delete(r); }
 
 // An assigned driver can belong to a page that was just closed. Nobody drives
 // that cab, so it says no, and the matcher finds the next one. If its page is
@@ -111,7 +111,7 @@ async function request(r) {
   while (!r.over && Date.now() < until) {
     if (document.hidden) { await wait(1000); until = Date.now() + PATIENCE_MS; continue; }
     r.seen = freeNow();
-    const res = await call('rides', { rider_id: r.name, pickup: r.p });
+    const res = await call('rides', { rider_id: r.name, pickup: r.p, ...(r.to && { dropoff: r.to.p }) });
     if (res.status === 201) {
       const cab = await cabFor(res.body);
       if (cab) {
@@ -136,25 +136,18 @@ async function trip(r, ride) {
   if (r.you) frameRide(r);
   await arrived;
   if (r.over || r.cab !== cab) return;
-  finish(r);
   cab.pause = 1.5; // the rider gets in
+  if (r.to) return carry(r, ride);
+  removeRider(r);
   // in the rush hour a short ride straight on, so the riders in line get a turn
   await send(cab, rush ? roam(cab)[7] : nearestNode(jitter(cab, 900)));
+  await complete(cab, ride);
+}
+
+async function complete(cab, ride) {
   await call(`rides/${ride.ride_id}/complete`, { lat: cab.lat, lon: cab.lon });
   cab.busy = false;
   if (rush && !rush.cabs.has(cab)) setDuty(cab, false);
-}
-
-function finish(r) {
-  removeRider(r);
-  if (r.you && mine === r) {
-    mine = null;
-    $('cands').textContent = '';
-    show('Picked up', '', 'Your cab is here', `You are on your way with ${r.cab.name}. Tap the map to ride again, or start from here:`);
-    buttons(false);
-    log(`You: picked up by ${r.cab.name}`, 'you');
-  }
-  drawLines();
 }
 
 async function cityRider(p) {
@@ -179,21 +172,22 @@ const metresLeft = (c) => (c.path ? [c.to, ...c.path].reduce((m, n, i, all) => m
 function countdown() {
   const r = mine;
   if (!r || !r.cab || !r.cab.path) return;
-  const part = Math.min(1, metresLeft(r.cab) / r.metres), left = r.ride.eta_seconds * part;
-  $('cab').textContent = left < 45 ? 'Your cab is arriving' : `Pickup in ${minutes(left)}`;
-  r.el.firstChild.textContent = minutes(left);
+  const part = Math.min(1, metresLeft(r.cab) / r.metres), left = (r.riding ? r.ride.trip : r.ride).eta_seconds * part;
+  $('cab').textContent = r.riding ? (left < 45 ? 'Almost there' : `${r.to.name} in ${minutes(left)}`)
+    : left < 45 ? 'Your cab is arriving' : `Pickup in ${minutes(left)}`;
+  (r.riding ? r.flag.getElement() : r.el).firstChild.textContent = minutes(left);
   $('progress').firstChild.style.width = `${100 * (1 - part)}%`;
 }
 
-// Brings the cab and the pickup into the part of the map the panels leave free.
+// Brings the cab and where it is going into the part of the map the panels leave free.
 function frameRide(r) {
-  const phone = innerWidth <= 760, c = r.cab;
-  map.fitBounds(new maplibregl.LngLatBounds([c.lon, c.lat], [c.lon, c.lat]).extend([r.p.lon, r.p.lat]), {
+  const phone = innerWidth <= 760, c = r.cab, to = r.riding ? r.to.p : r.p;
+  map.fitBounds(new maplibregl.LngLatBounds([c.lon, c.lat], [c.lon, c.lat]).extend([to.lon, to.lat]), {
     bearing: map.getBearing(), pitch: map.getPitch(), maxZoom: 16, duration: 900,
     padding: phone ? { top: 170, bottom: Math.round(innerHeight * 0.55), left: 75, right: 75 } : { top: 130, bottom: 90, left: 450, right: innerWidth > 1000 ? 350 : 60 },
   });
 }
-function buttons(on, canReject = false) { $('actions').hidden = !on; $('reject').hidden = !canReject; }
+function buttons(...on) { $('actions').hidden = !on.length; for (const id of ['reject', 'cancel', 'again']) $(id).hidden = !on.includes(id); }
 
 // What the matcher had to choose from: the nearest free cabs, scored by the
 // same model. The matcher decides on its own; this list only explains it.
@@ -241,22 +235,83 @@ function assigned(r, ride) {
   $('plateNo').textContent = ride.cab.name;
   $('source').textContent = ride.eta_source === 'model' ? 'ETA from the model' : 'ETA model is down';
   $('reason').textContent = '';
-  buttons(true, true);
+  $('trip').textContent = `Then ${tripTime(r, ride)} to ${r.to.name}, ${r.km.toFixed(1)} km by road`;
+  buttons('reject', 'cancel');
 }
 
-async function hail(p) {
+// The first click says where you are, the second where you want to go.
+function choose(p, name) {
+  if (mine && !mine.riding && mine.to) return; // a cab is being found or on its way: cancel first
   if (metres(nodes[nearestNode(p)], p) > 250) { $('detail').textContent = 'No streets there. Pick a spot in Midtown.'; return; }
-  if (mine) await cancelMine(false);
+  if (mine && !mine.riding) return destination(mine, p, name || 'your stop');
+  if (mine) leave();
   const r = mine = addRider(p, true);
+  r.from = name || 'your pin';
+  for (const b of $('places').children) b.hidden = b.firstChild.textContent === name;
+  show('Where to?', 'plan', 'Where to?', `Pickup at ${r.from}. Now tap your destination, or pick one:`);
+  buttons('cancel');
+}
+
+function destination(r, p, name) {
+  const node = nearestNode(p), at = { lat: nodes[node].lat, lon: nodes[node].lon };
+  if (metres(at, r.p) < 200) { $('detail').textContent = 'That is right next to your pickup. Pick a spot further away.'; return; }
+  const path = [r.node, ...route(-1, r.node, node).slice(1)], el = document.createElement('div');
+  r.plan = path;
+  r.km = path.reduce((m, n, i) => m + (i ? metres(nodes[path[i - 1]], nodes[n]) : 0), 0) / 1000;
+  r.to = { p: at, node, name };
+  el.className = 'pin';
+  el.innerHTML = PIN('#d93a2b', '#fff');
+  el.firstChild.textContent = 'Destination';
+  r.flag = new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([at.lon, at.lat]).addTo(map);
+  drawLines();
+  hail();
+}
+const tripTime = (r, ride) => minutes(Math.max(ride.trip.eta_seconds, 46));
+
+// The rider is in the cab and drives to the destination.
+async function carry(r, ride) {
+  const { cab } = ride;
+  r.riding = true; r.marker.remove();
+  const arrived = send(cab, r.to.node);
+  r.metres = Math.max(metresLeft(cab), 1);
+  show('On your trip', 'riding', `${r.to.name} in ${tripTime(r, ride)}`,
+    ride.trip.eta_p90_seconds ? `9 out of 10 times within ${minutes(ride.trip.eta_p90_seconds)}` : 'Estimated from distance only');
+  $('source').textContent = ride.trip.eta_source === 'model' ? 'Trip time from the model' : 'ETA model is down';
+  $('trip').textContent = `From ${r.from}, ${r.km.toFixed(1)} km by road`;
+  $('cands').textContent = '';
+  buttons('again');
+  log(`You: picked up by ${cab.name}`, 'you');
+  drawLines();
+  frameRide(r);
+  await arrived;
+  await complete(cab, ride);
+  if (mine !== r) return;
+  leave();
+  show('Arrived', '', 'You have arrived', `The ride with ${cab.name} is over, and the cab is free again. Tap the map for a new pickup, or start from here:`);
+  log(`You: arrived at ${r.to.name}`, 'you');
+}
+
+// Stops following a trip. The cab drives on to the destination by itself.
+function leave() {
+  removeRider(mine); mine = null;
+  allPlaces(); buttons(); drawLines();
+}
+const allPlaces = () => { for (const b of $('places').children) b.hidden = false; };
+const START = ['Ready', '', 'Where are you?', 'Tap the map to drop your pickup pin, or start from here:'];
+
+async function hail() {
+  const r = mine;
+  r.waiting = true;
+  r.el.classList.add('wait');
   $('cands').textContent = '';
   show('Looking', 'waiting', 'Finding your cab', rush ? 'More riders than free cabs, so everyone is matched together every 5 seconds.' : 'Comparing the free cabs around you.');
-  buttons(true);
+  buttons('cancel');
   const ride = await request(r);
   if (r.over) return;
   if (!ride) {
     removeRider(r); mine = null;
     show('No cab', 'failed', 'No cab found', 'Nobody was free within 90 seconds. Try again in a moment.');
-    buttons(false);
+    allPlaces(); buttons();
     log('You: no cab found', 'you');
     return;
   }
@@ -267,21 +322,22 @@ async function hail(p) {
   explain(r, ride.cab, ride.eta_seconds);
 }
 
-async function cancelMine(tell = true) {
+async function cancelMine() {
   const r = mine;
   if (!r) return;
+  if (r.riding) { leave(); show(...START); return; }
   mine = null;
+  allPlaces();
   removeRider(r);
   if (r.ride) {
     await call(`rides/${r.ride.ride_id}/cancel`);
     await release(r.cab);
   }
   drawLines();
-  if (!tell) return;
   $('cands').textContent = '';
-  show('Cancelled', '', 'Ride cancelled', (r.cab ? `Cab ${r.cab.name} is free again.` : 'You left the queue.') + ' Tap the map to try again, or start from here:');
-  buttons(false);
-  log('You: cancelled', 'you');
+  show('Cancelled', '', 'Ride cancelled', (r.cab ? `Cab ${r.cab.name} is free again. ` : '') + 'Tap the map to try again, or start from here:');
+  allPlaces(); buttons();
+  if (r.to) log('You: cancelled', 'you');
 }
 
 // A freed cab is matchable again from its next ping, so wait for that ping
@@ -308,7 +364,7 @@ async function rejectMine() {
     removeRider(r); mine = null; drawLines();
     $('cands').textContent = '';
     show('No cab', 'failed', 'Nobody left to ask', 'Every free cab in range said no or is taken.');
-    buttons(false);
+    allPlaces(); buttons();
     return;
   }
   const ride = { ...now.body, cab };
@@ -385,6 +441,7 @@ function drawLines() {
   const f = [];
   for (const r of riders) {
     const c = r.cab;
+    if (r.plan && !r.riding) f.push({ type: 'Feature', properties: { you: false, plan: true }, geometry: { type: 'LineString', coordinates: r.plan.map((n) => [nodes[n].lon, nodes[n].lat]) } });
     if (!c || !c.path) continue;
     f.push({ type: 'Feature', properties: { you: !!r.you }, geometry: { type: 'LineString',
       coordinates: [[c.lon, c.lat], ...[c.to, ...c.path].map((n) => [nodes[n].lon, nodes[n].lat])] } });
@@ -470,7 +527,7 @@ async function start() {
   map.addSource('lines', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   for (const [id, color, you, other] of [['lines-edge', '#ffffff', 10, 5], ['lines', null, 6, 2.5]]) {
     map.addLayer({ id, type: 'line', source: 'lines', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
-      'line-color': color || ['case', ['get', 'you'], '#17191f', '#8fb0f0'], 'line-width': ['case', ['get', 'you'], you, other] } });
+      'line-color': color || ['case', ['get', 'you'], '#17191f', ['has', 'plan'], '#e58a80', '#8fb0f0'], 'line-width': ['case', ['get', 'you'], you, ['has', 'plan'], other + 2, other] } });
   }
   for (let i = 0; i < CABS; i++) addCab();
   map.addLayer(carLayer(CABS, () => [...cabs.values()].map((c) => ({ ...c.draw, angle: c.angle, tone: tone(c) }))));
@@ -484,11 +541,12 @@ async function start() {
     for (const c of cabs.values()) navigator.sendBeacon(`api/v1/drivers/${c.id}/location`, JSON.stringify({ lat: c.lat, lon: c.lon, available: false }));
   });
   window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
-  map.on('click', (e) => hail({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
-  for (const b of document.querySelectorAll('#places button')) b.onclick = () => { const [lat, lon] = b.dataset.p.split(',').map(Number); hail({ lat, lon }); };
+  map.on('click', (e) => choose({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
+  for (const b of document.querySelectorAll('#places button')) b.onclick = () => { const [lat, lon] = b.dataset.p.split(',').map(Number); choose({ lat, lon }, b.firstChild.textContent); };
   if (innerWidth <= 760) $('why').open = false;
   $('cancel').onclick = () => cancelMine();
   $('reject').onclick = rejectMine;
+  $('again').onclick = () => cancelMine();
   $('rush').onclick = () => { if (rush) { $('scene').hidden = true; endRush('Simulate rush hour'); } else rushHour(); };
   log(`${CABS} cabs on duty`);
   startGuide();

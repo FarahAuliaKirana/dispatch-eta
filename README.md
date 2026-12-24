@@ -72,6 +72,16 @@ are enough drivers nobody waits.
 - As long as the last batch left riders nearby without a driver, new riders
   join the queue even if they see free drivers.
 
+**Trip time to the destination**
+
+A ride request may name a `dropoff`. The answer then has a `trip` with the
+predicted time from the pickup to the destination, its p90 and its source, and
+`GET /v1/rides/{id}` returns it too. This is what the model was trained on: how
+long a taxi trip between two points takes. The estimate runs after the match,
+so riders who retry because no driver is free cost no extra model calls. It
+does not depend on the driver, so it stays the same after a rejection. The
+model gets the time of the request, not the later pickup time.
+
 **Ride lifecycle and online evaluation**
 
 Claiming a driver also writes the ride, in the same Lua script as the
@@ -428,6 +438,9 @@ for 5 seconds. Three changes fixed it:
 - **The model predicts taxi trip time, not driver-to-pickup time.** A driver
   heading to a pickup is not a metered trip, but it is the closest public
   proxy. A production system would train on its own pickup legs.
+- **Trip times are not checked online.** Arrivals at the pickup feed the online
+  ETA metrics, but the predicted trip time is not compared with the real one
+  when a ride completes.
 - **Old traffic, short legs.** The model reflects early 2015, and ETAs under
   500 m are scaled rather than learnt. Requests more than 5 km from any NYC
   taxi zone get a 422 (the matcher then falls back).
@@ -483,8 +496,8 @@ If port 8000 is taken, set `ETA_PORT`, e.g. `ETA_PORT=8001 docker compose up -d`
 curl -X POST localhost:8080/v1/drivers/d1/location -H 'Content-Type: application/json' \
   -d '{"lat": 40.7590, "lon": -73.9845}'
 curl -X POST localhost:8080/v1/rides -H 'Content-Type: application/json' \
-  -d '{"rider_id": "u1", "pickup": {"lat": 40.7580, "lon": -73.9855}}'
-# {"ride_id":"…","driver_id":"d1","eta_seconds":…,"eta_source":"model",…}
+  -d '{"rider_id": "u1", "pickup": {"lat": 40.7580, "lon": -73.9855}, "dropoff": {"lat": 40.7506, "lon": -73.9925}}'
+# {"ride_id":"…","driver_id":"d1","eta_seconds":…,"eta_source":"model",…,"trip":{"eta_seconds":…}}
 
 # load tests (results are written to loadtest/results/<TAG>.json)
 docker compose run --rm k6 run dispatch.js
@@ -506,10 +519,13 @@ service.
 
 A guide walks new visitors through it; the **?** button brings it back.
 
-- **Request a ride:** click the map, or pick one of the three places. The card
-  shows the assigned cab and its pickup time, and "Why this cab?" lists the
+- **Request a ride:** click your pickup on the map, then your destination, or
+  use the three places. The card shows the assigned cab, its pickup time and
+  the trip time, and "Why this cab?" lists the
   cabs it was compared to. Yellow cabs are free, grey ones already have a
   rider, and faded ones are off duty.
+- **The trip:** the cab picks you up, drives you to the destination and is free
+  again there. **Plan another ride** stops following it.
 - **Cab says no** has the driver turn the ride down, so the matcher asks the
   next one. **Cancel ride** frees the cab.
 - **Simulate rush hour** has 12 riders ask at once while only 8 cabs work. The
@@ -519,7 +535,7 @@ A guide walks new visitors through it; the **?** button brings it back.
 - **Fallback:** run `docker compose stop eta` and request a ride. The card says
   that the ETA model is down. `docker compose start eta` brings it back.
 
-Cabs drive about 5x faster than real ones, so pickup times on the card are
+Cabs drive about 5x faster than real ones, so the times on the card are
 predictions and not the seconds you wait. The demo never reports arrivals, so
 it does not affect the online ETA metrics. Only the newest open page runs,
 because all pages share one matching service. The base map and libraries load
