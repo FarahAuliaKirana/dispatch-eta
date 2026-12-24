@@ -15,7 +15,7 @@ services:
     build: ./services/eta
     environment:
       WORKERS: "${ETA_WORKERS:-4}"
-    ports: ["8000:8000"]
+    ports: ["${ETA_PORT:-8000}:8000"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
       interval: 3s
@@ -28,7 +28,9 @@ services:
       REDIS_ADDR: redis:6379
       ETA_URL: http://eta:8000
       ETA_TIMEOUT: "${ETA_TIMEOUT:-150ms}"
-      FALLBACK_SPEED_KMH: "${FALLBACK_SPEED_KMH:-12.71}"
+      # from services/eta/model/metrics.json (heuristic_speed_kmh, _by_hour)
+      FALLBACK_SPEED_KMH: "${FALLBACK_SPEED_KMH:-14.49}"
+      FALLBACK_SPEED_BY_HOUR: "${FALLBACK_SPEED_BY_HOUR:-16.95,18.1,18.65,19.14,20.31,23.17,21.24,17.64,13.76,12.26,11.94,11.79,11.41,11.54,11.49,11.22,11.7,12.24,11.83,12.23,13.43,14.62,15.32,15.96}"
       CANDIDATES: "8"
       SEARCH_RADIUS_KM: "5"
       DRIVER_MAX_AGE: "30s"

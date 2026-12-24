@@ -1,0 +1,64 @@
+{
+  "test": "2015-03",
+  "note": "v1 was trained on 2024 data, so part of its gap is the year shift",
+  "all_trips": {
+    "v1_zone": {
+      "mae_s": 202.7,
+      "median_ae_s": 137.5,
+      "p90_ae_s": 428.7,
+      "mape_pct": 32.4,
+      "within_2min_pct": 44.6,
+      "n": 716811
+    },
+    "v2_coordinates": {
+      "mae_s": 165.9,
+      "median_ae_s": 91.1,
+      "p90_ae_s": 374.3,
+      "mape_pct": 20.7,
+      "within_2min_pct": 60.0,
+      "n": 716811
+    }
+  },
+  "short_trips": {
+    "v1_zone": {
+      "mae_s": 161.7,
+      "median_ae_s": 116.4,
+      "p90_ae_s": 332.9,
+      "mape_pct": 39.0,
+      "within_2min_pct": 51.3,
+      "n": 446905
+    },
+    "v2_coordinates": {
+      "mae_s": 124.3,
+      "median_ae_s": 73.1,
+      "p90_ae_s": 273.0,
+      "mape_pct": 23.3,
+      "within_2min_pct": 68.9,
+      "n": 446905
+    }
+  },
+  "pairwise_all": {
+    "v1_zone": {
+      "accuracy_pct": 84.0,
+      "tie_pct": 3.3,
+      "n_pairs": 496043
+    },
+    "v2_coordinates": {
+      "accuracy_pct": 89.1,
+      "tie_pct": 0.1,
+      "n_pairs": 496043
+    }
+  },
+  "pairwise_short": {
+    "v1_zone": {
+      "accuracy_pct": 77.4,
+      "tie_pct": 5.2,
+      "n_pairs": 284962
+    },
+    "v2_coordinates": {
+      "accuracy_pct": 86.0,
+      "tie_pct": 0.2,
+      "n_pairs": 284962
+    }
+  }
+}

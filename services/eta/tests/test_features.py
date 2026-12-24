@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from app.features import FEATURE_COLUMNS, ZoneIndex, Zone, build_features, haversine_km, heuristic_eta_seconds
+from app.features import FEATURE_COLUMNS, ZoneIndex, Zone, build_features, haversine_km, heuristic_eta_seconds, stretch_short_legs, to_grid
 
 
 def test_haversine_known_distance():
@@ -16,12 +16,26 @@ def test_haversine_matches_go_implementation_constant():
 
 
 def test_build_features_columns_and_values():
-    f = build_features([40.75], [-73.98], [40.76], [-73.97], [161], [161], [8], [5])
+    f = build_features([40.75], [-73.98], [40.76], [-73.97], [8], [5])
     assert list(f) == FEATURE_COLUMNS
-    assert f["same_zone"][0] == 1.0
     assert f["is_weekend"][0] == 1.0
     assert f["manhattan_km"][0] >= f["haversine_km"][0]
     assert f["hour_sin"][0] ** 2 + f["hour_cos"][0] ** 2 == pytest.approx(1.0)
+
+
+def test_nearby_points_get_different_features():
+    # v1 snapped both of these to the same zone centroid; v2 must tell them apart
+    a = build_features([40.7580], [-73.9855], [40.7484], [-73.9857], [8], [2])
+    b = build_features([40.7600], [-73.9840], [40.7484], [-73.9857], [8], [2])
+    assert a["haversine_km"][0] != b["haversine_km"][0]
+    assert a["pu_grid_x"][0] != b["pu_grid_x"][0]
+
+
+def test_grid_rotation_aligns_with_avenues():
+    # Walking up an avenue (5th Ave, 34th -> 59th St) is mostly grid-y movement
+    x0, y0 = to_grid(40.7484, -73.9857)
+    x1, y1 = to_grid(40.7644, -73.9738)
+    assert abs(y1 - y0) > 4 * abs(x1 - x0)
 
 
 def test_heuristic_floor_and_scale():
@@ -35,3 +49,15 @@ def test_zone_index_nearest():
     zone, dist = idx.nearest(40.1, -74.0)
     assert zone.zone_id == 1
     assert dist == pytest.approx(11.1, abs=0.1)
+
+
+def test_stretch_keeps_direction_and_leaves_longer_legs_alone():
+    do = (40.7500, -73.9800)
+    pu_lat, pu_lon = [40.7510, 40.7700, 40.7500], [-73.9790, -73.9800, -73.9800]  # ~140 m, ~2.2 km, same point
+    lat, lon, scale = stretch_short_legs(pu_lat, pu_lon, [do[0]] * 3, [do[1]] * 3)
+    d = haversine_km(lat, lon, do[0], do[1])
+    assert d[0] == pytest.approx(0.5, rel=1e-3) and d[2] == pytest.approx(0.5, rel=1e-2)
+    assert (lat[0] - do[0]) / (lon[0] - do[1]) == pytest.approx(1.0)
+    assert (lat[1], lon[1], scale[1]) == (40.7700, -73.9800, 1.0)
+    assert scale[0] == pytest.approx(haversine_km(40.7510, -73.9790, *do) / 0.5)
+    assert scale[2] == 0

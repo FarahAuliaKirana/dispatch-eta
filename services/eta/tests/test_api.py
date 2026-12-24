@@ -36,7 +36,6 @@ def test_batch_returns_one_eta_per_candidate_in_order(client):
     assert r.status_code == 200
     body = r.json()
     assert [e["id"] for e in body["etas"]] == ["jfk", "near", "uptown"]
-    assert body["pickup_zone"] in range(1, 264)
     secs = {e["id"]: e["eta_seconds"] for e in body["etas"]}
     assert all(60 <= s <= 3 * 3600 for s in secs.values())
     # monotone in distance for these three well-separated points
@@ -58,7 +57,15 @@ def test_timezone_aware_departure_is_converted_to_nyc(client):
 def test_out_of_coverage_is_422(client):
     r = batch(client, [{"id": "jakarta", "lat": -6.2, "lon": 106.8}])
     assert r.status_code == 422
-    assert "nearest zone" in r.json()["detail"]
+    assert "nearest NYC taxi zone" in r.json()["detail"]
+
+
+def test_drivers_a_block_apart_get_different_etas(client):
+    # The v1 zone model returned identical ETAs for these two (same zone).
+    a = {"id": "a", "lat": 40.7600, "lon": -73.9840}
+    b = {"id": "b", "lat": 40.7625, "lon": -73.9822}
+    etas = batch(client, [a, b], departure_time="2024-03-12T08:30:00").json()["etas"]
+    assert etas[0]["eta_seconds"] != etas[1]["eta_seconds"]
 
 
 @pytest.mark.parametrize(
@@ -80,3 +87,19 @@ def test_metrics_exposed(client):
     assert "eta_http_request_duration_seconds_bucket" in text
     assert 'route="/v1/eta/batch"' in text
     assert "eta_inference_duration_seconds" in text
+
+
+def test_p90_is_returned_and_above_the_point_estimate(client):
+    eta = batch(client, [NEARBY]).json()["etas"][0]
+    assert eta["eta_p90_seconds"] > eta["eta_seconds"]
+
+
+def test_eta_shrinks_as_the_driver_gets_very_close(client):
+    # Taxi data has almost no trips this short. Before stretch_short_legs the
+    # driver 20 m away got 351 s and lost to the one 800 m away.
+    base = {"lat": 40.7580, "lon": -73.9855}
+    cands = [{"id": str(m), "lat": base["lat"] + m / 111_200, "lon": base["lon"]} for m in (0, 20, 100, 250, 480)]
+    r = client.post("/v1/eta/batch", json={"pickup": base, "candidates": cands, "departure_time": "2024-03-12T18:00:00"})
+    secs = [e["eta_seconds"] for e in r.json()["etas"]]
+    assert secs == sorted(secs)
+    assert secs[1] < 30

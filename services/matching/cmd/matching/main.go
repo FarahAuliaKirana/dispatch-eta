@@ -32,7 +32,7 @@ func main() {
 
 	estimator := eta.NewEstimator(eta.NewClient(env("ETA_URL", "http://localhost:8000")), eta.Config{
 		Timeout:             envDuration("ETA_TIMEOUT", 150*time.Millisecond),
-		FallbackSpeedKmh:    envFloat("FALLBACK_SPEED_KMH", 12.71),
+		FallbackSpeedKmh:    envFloat("FALLBACK_SPEED_KMH", 14.49),
 		FallbackSpeedByHour: envFloats("FALLBACK_SPEED_BY_HOUR"),
 		MinSeconds:          60,
 		BreakerWindow:       envInt("BREAKER_WINDOW", 20),

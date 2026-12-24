@@ -2,6 +2,10 @@
 
 Both paths call `build_features`, so the model sees the same columns in the
 same order at train time and at request time.
+
+v2 works on raw coordinates. v1 snapped every point to one of 263 taxi-zone
+centroids, which made drivers a few hundred metres apart indistinguishable
+(see README, "What v1 got wrong").
 """
 
 from __future__ import annotations
@@ -15,23 +19,32 @@ import numpy as np
 
 EARTH_RADIUS_KM = 6371.0088
 
+# Local flat projection around Midtown; error is well under 1% inside NYC.
+REF_LAT, REF_LON = 40.75, -73.98
+KM_PER_DEG_LAT = 111.2
+KM_PER_DEG_LON = 111.2 * math.cos(math.radians(REF_LAT))
+# Manhattan's street grid is rotated about 29 degrees from true north.
+GRID_ANGLE = math.radians(29.0)
+
 FEATURE_COLUMNS = [
     "pu_lat",
     "pu_lon",
     "do_lat",
     "do_lon",
+    "pu_grid_x",
+    "pu_grid_y",
+    "do_grid_x",
+    "do_grid_y",
     "haversine_km",
     "manhattan_km",
+    "grid_l1_km",
     "bearing_sin",
     "bearing_cos",
-    "same_zone",
     "hour",
     "dow",
     "is_weekend",
     "hour_sin",
     "hour_cos",
-    "pu_zone",
-    "do_zone",
 ]
 
 
@@ -42,6 +55,14 @@ def haversine_km(lat1, lon1, lat2, lon2):
     return 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(a))
 
 
+def to_grid(lat, lon):
+    """Kilometres along Manhattan's avenues (y) and streets (x)."""
+    x = (np.asarray(lon, dtype=float) - REF_LON) * KM_PER_DEG_LON
+    y = (np.asarray(lat, dtype=float) - REF_LAT) * KM_PER_DEG_LAT
+    c, s = math.cos(GRID_ANGLE), math.sin(GRID_ANGLE)
+    return x * c - y * s, x * s + y * c
+
+
 @dataclass(frozen=True)
 class Zone:
     zone_id: int
@@ -50,7 +71,7 @@ class Zone:
 
 
 class ZoneIndex:
-    """Zone centroids plus nearest-centroid lookup for raw coordinates."""
+    """Taxi-zone centroids, used only to decide whether a point is inside NYC coverage."""
 
     def __init__(self, zones: list[Zone]):
         self.zones = zones
@@ -71,38 +92,87 @@ class ZoneIndex:
         i = int(np.argmin(d))
         return self.by_id[int(self._ids[i])], float(d[i])
 
+    def distance_km(self, lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
+        """Distance from each point to its nearest centroid, all points at once."""
+        return haversine_km(lat[:, None], lon[:, None], self._lat[None, :], self._lon[None, :]).min(axis=1)
 
-def build_features(pu_lat, pu_lon, do_lat, do_lon, pu_zone, do_zone, hour, dow) -> dict[str, np.ndarray]:
+
+def build_features(pu_lat, pu_lon, do_lat, do_lon, hour, dow) -> dict[str, np.ndarray]:
     """Vectorised feature build. All inputs are equal-length arrays (or scalars)."""
     pu_lat, pu_lon, do_lat, do_lon = (np.asarray(v, dtype=float) for v in (pu_lat, pu_lon, do_lat, do_lon))
     hour = np.asarray(hour, dtype=float)
     dow = np.asarray(dow, dtype=float)
-    hav = haversine_km(pu_lat, pu_lon, do_lat, do_lon)
-    # L1 distance on a local flat projection: closer to street-grid travel than haversine
-    km_per_deg_lat = 111.2
-    km_per_deg_lon = 111.2 * math.cos(math.radians(40.73))
-    man = np.abs(do_lat - pu_lat) * km_per_deg_lat + np.abs(do_lon - pu_lon) * km_per_deg_lon
-    bearing = np.arctan2((do_lon - pu_lon) * km_per_deg_lon, (do_lat - pu_lat) * km_per_deg_lat)
+    dx = (do_lon - pu_lon) * KM_PER_DEG_LON
+    dy = (do_lat - pu_lat) * KM_PER_DEG_LAT
+    pgx, pgy = to_grid(pu_lat, pu_lon)
+    dgx, dgy = to_grid(do_lat, do_lon)
+    bearing = np.arctan2(dx, dy)
     return {
         "pu_lat": pu_lat,
         "pu_lon": pu_lon,
         "do_lat": do_lat,
         "do_lon": do_lon,
-        "haversine_km": hav,
-        "manhattan_km": man,
+        "pu_grid_x": pgx,
+        "pu_grid_y": pgy,
+        "do_grid_x": dgx,
+        "do_grid_y": dgy,
+        "haversine_km": haversine_km(pu_lat, pu_lon, do_lat, do_lon),
+        "manhattan_km": np.abs(dx) + np.abs(dy),
+        "grid_l1_km": np.abs(dgx - pgx) + np.abs(dgy - pgy),
         "bearing_sin": np.sin(bearing),
         "bearing_cos": np.cos(bearing),
-        "same_zone": (np.asarray(pu_zone) == np.asarray(do_zone)).astype(float),
         "hour": hour,
         "dow": dow,
         "is_weekend": (dow >= 5).astype(float),
         "hour_sin": np.sin(2 * np.pi * hour / 24),
         "hour_cos": np.cos(2 * np.pi * hour / 24),
-        "pu_zone": np.asarray(pu_zone, dtype=float),
-        "do_zone": np.asarray(do_zone, dtype=float),
     }
 
 
 def heuristic_eta_seconds(distance_km, speed_kmh: float, min_seconds: float = 60.0):
     """Straight-line fallback: haversine distance at a fixed effective speed."""
     return np.maximum(np.asarray(distance_km, dtype=float) / speed_kmh * 3600.0, min_seconds)
+
+
+# Only 2.6% of taxi trips are shorter than this, and they are odd ones: the
+# median trip of 100-200 m lasts longer than one of 300-500 m. Trained on them,
+# the model gave a driver 20 m from the rider 351 s and one 800 m away 325 s.
+SHORT_LEG_KM = 0.5
+
+
+def stretch_short_legs(pu_lat, pu_lon, do_lat, do_lon):
+    """Move origins closer than SHORT_LEG_KM straight back to that distance.
+
+    Returns the origins and the factor (distance / SHORT_LEG_KM, at most 1) that
+    scales the prediction back down, so ETA goes to zero with distance, keeps
+    the model's view of direction and hour, and is continuous at the boundary.
+    """
+    pu_lat, pu_lon, do_lat, do_lon = (np.asarray(v, dtype=float) for v in (pu_lat, pu_lon, do_lat, do_lon))
+    d = haversine_km(pu_lat, pu_lon, do_lat, do_lon)
+    same = d < 1e-3  # under a metre there is no direction; use north
+    f = np.maximum(SHORT_LEG_KM / np.maximum(d, 1e-3), 1.0)
+    lat = np.where(same, do_lat + SHORT_LEG_KM / KM_PER_DEG_LAT, do_lat + (pu_lat - do_lat) * f)
+    lon = np.where(same, do_lon, do_lon + (pu_lon - do_lon) * f)
+    return lat, lon, np.minimum(d / SHORT_LEG_KM, 1.0)
+
+
+def predict_seconds(model, pu_lat, pu_lon, do_lat, do_lon, hour, dow) -> np.ndarray:
+    """Travel time as served. Training evaluation calls this too, so the
+    reported metrics are for what the matcher gets, not for the bare model."""
+    lat, lon, scale = stretch_short_legs(pu_lat, pu_lon, do_lat, do_lon)
+    f = build_features(lat, lon, do_lat, do_lon, hour, dow)
+    # A plain ndarray skips pandas' column validation (~1 ms of a ~2.5 ms
+    # predict). Column order is guaranteed by the FEATURE_COLUMNS check in
+    # EtaModel.__init__, so the validation adds nothing here.
+    X = np.column_stack([f[c] for c in FEATURE_COLUMNS])
+    return np.expm1(model.predict(X)) * scale
+
+
+def p90_multiplier(pred: np.ndarray, bands: list[dict]) -> np.ndarray:
+    """Split-conformal p90: actual/predicted at the 90th percentile, per band of
+    predicted ETA (fitted on the validation month by training/train.py)."""
+    out = np.empty(len(pred))
+    for b in bands:
+        hi = np.inf if b["max_s"] is None else b["max_s"]
+        out[(pred >= b["min_s"]) & (pred < hi)] = b["multiplier"]
+    return out

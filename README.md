@@ -89,50 +89,93 @@ can do, not a capacity plan.
 
 ### ETA model: out-of-time evaluation
 
-Data: [NYC TLC yellow taxi trip records](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page),
-January to March 2024. Trips shorter than 60 s, longer than 3 h, or faster
-than 100 km/h in a straight line are dropped (about 2% of rows).
+Data: NYC TLC yellow taxi trips, January to March 2015, from the
+[NYC Open Data copy](https://data.cityofnewyork.us/Transportation/2015-Yellow-Taxi-Trip-Data/2yzn-sicd).
+2015 is the last full year published with pickup and drop-off coordinates;
+later files carry only zone IDs. The portal times out on large queries, so
+[`download_2015.py`](services/eta/training/download_2015.py) takes the first
+1,000 trips of every hour. Trips outside NYC, shorter than 60 s or 100 m,
+longer than 3 h, or faster than 100 km/h in a straight line are dropped
+(about 4% of rows).
 
-| Split | Months | Trips after filtering | Used for |
+| Split | Month | Trips after filtering | Used for |
 |---|---|---:|---|
-| train | 2024-01 | 2,898,770 | fitting candidates |
-| validation | 2024-02 | 2,945,226 | choosing hyper-parameters |
-| test | 2024-03 | 3,507,352 | reported once, never used for any choice |
+| train | 2015-01 | 708,818 | fitting candidates |
+| validation | 2015-02 | 647,050 | choosing hyper-parameters, calibrating p90 |
+| test | 2015-03 | 716,811 | never used for any choice |
 
 After choosing, the model is refit on January plus February and scored on
-March. The baseline is the matcher's own fallback: haversine distance at a
-constant 12.71 km/h, the median straight-line speed of cross-zone training
-trips.
+March. "Heuristic" is the matcher's own fallback: straight-line distance at
+the median speed for that hour of the day.
 
-| Test set, March 2024 (n = 3,507,352) | Model | Heuristic fallback |
+| Test set, March 2015 | Model | Heuristic by hour |
 |---|---:|---:|
-| Mean absolute error | **213.6 s** | 453.0 s |
-| Median absolute error | **138.8 s** | 230.2 s |
-| 90th percentile absolute error | **453.3 s** | 1,046.3 s |
-| MAPE | **26.9%** | 45.6% |
-| Within 2 minutes of actual | **44.4%** | 29.0% |
+| Mean absolute error | **165.9 s** | 341.6 s |
+| Median absolute error | **91.1 s** | 163.0 s |
+| MAPE | **20.7%** | 38.2% |
+| Within 2 minutes of actual | **60.0%** | 40.1% |
+| Mean absolute error, trips up to 3 km | **124.3 s** | 179.0 s |
+| Trips that took no longer than the returned p90 | 91.3% | – |
 
-The model halves the mean error of the heuristic (−53%). Excluding same-zone
-trips, where the heuristic sees a distance of zero, gives nearly the same
-numbers (215.4 s vs 459.6 s).
+**Does it rank drivers correctly?** The matcher does not need a trip time, it
+needs to know which of two drivers gets there first. The test for that takes
+pairs of real trips that end in the same 250 m cell in the same hour, with
+durations at least 60 s apart, and asks which was faster:
 
-**Choosing the model on latency as well as error.** The matcher calls the
-model while the rider waits, so validation error is not the only criterion.
-`HistGradientBoostingRegressor.predict` time grows with the number of trees,
-not the number of rows:
+| Pairs ordered correctly | v2 (coordinates) | v1 (zones) | Straight-line distance |
+|---|---:|---:|---:|
+| all trips (496,043 pairs) | **89.1%** | 84.0% | 84.8% |
+| trips up to 3 km (284,962 pairs) | **86.0%** | 77.4% | 80.1% |
 
-| Trees | Max leaves | Validation MAE (Feb) | `predict()` on 8 rows |
+#### What v1 got wrong
+
+The first version of this project was trained on 2024 data, which has zone
+IDs only, so every point was snapped to one of 263 zone centroids. Its trip
+error looked fine. Then I sent the running service what the matcher really
+sends, the 8 drivers nearest to a random pickup
+([`tools/probe_candidates.py`](tools/probe_candidates.py)): with 2,000
+drivers those 8 sit within 224 m, usually in one or two zones, and **the best
+ETA was a tie in 98% of requests**. The "ranking by ETA" was mostly ranking
+by distance, and the table above shows it ordered trips worse than distance
+does. Part of v1's gap is that it was trained on another year.
+
+Moving to coordinates broke the ties and exposed a second problem. Very few
+taxi trips are shorter than 500 m (2.6%) and those are odd ones: the median
+100–200 m trip lasts 229 s, longer than a 300–500 m trip (188 s). The model
+learnt that, gave a driver 20 m away 351 s and one 800 m away 325 s, and
+passed over the nearest driver in 91% of requests, more often than a random
+pick would (87.5%). Constraining the distance features to be monotone did not
+fix it, because the origin coordinates change along with the distance. Legs
+under 500 m are now predicted at 500 m in the same direction and scaled down
+in proportion.
+
+| Probe, 300 requests | 2,000 drivers | 200 drivers |
+|---|---:|---:|
+| Median distance to the 8th driver | 224 m | 738 m |
+| Best ETA is a tie | 0.7% | 0.0% |
+| Pick differs from the nearest driver | 12.0% | 14.7% |
+
+The scaling below 500 m is an assumption. Taxi trips cannot validate it.
+
+#### Choosing the model on latency as well as error
+
+The matcher calls the model while the rider waits, and predict time grows
+with the number of trees, not the number of rows:
+
+| Trees | Max leaves | Validation MAE (Feb) | `predict()` on 8 rows, one thread |
 |---:|---:|---:|---:|
-| **100** | 255 | **203.4 s** | **4.3 ms** ← chosen |
-| 150 | 255 | 202.8 s | 5.8 ms |
-| 300 | 63 | 204.5 s | 10.0 ms |
-| 300 | 255 | 202.3 s | 10.0 ms |
-| 600 | 255 | 202.1 s | 27.7 ms |
+| **100** | 255 | **165.0 s** | **1.2 ms** ← chosen |
+| 150 | 255 | 164.2 s | 2.0 ms |
+| 200 | 255 | 164.2 s | 2.8 ms |
+| 300 | 127 | 164.9 s | 3.4 ms |
+| 600 | 255 | 162.8 s | 7.9 ms (over the 5 ms budget) |
 
-The rule in [`train.py`](services/eta/training/train.py) is: lowest
-validation MAE among candidates under a 5 ms budget per 8-row batch. The
-600-tree model is 0.6% more accurate and 6.5 times slower. My first training
-run had no latency rule, picked that model, and measured 17 ms for a single-row `predict()`.
+The rule in [`train.py`](services/eta/training/train.py): among candidates
+under the budget, take the fastest one within 1% of the lowest validation
+error. An earlier version of the rule failed silently. It timed `predict()`
+on all threads of a busy laptop, no candidate met the budget, and it fell
+back to picking the most accurate model, the 600-tree one. It now measures
+one thread, as served, and stops with an error if nothing fits.
 
 ### Load tests (k6)
 
@@ -150,32 +193,26 @@ Each run lasts 2 minutes. Latency is client-side, measured by k6.
 
 | Scenario | Rides/s | Pings/s | Ride p50 | Ride p95 | Ride p99 | Ping p95 | ETA from model | HTTP errors |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| [baseline](loadtest/results/baseline.json) | 100 | 300 | **11.2 ms** | **17.2 ms** | 23.0 ms | 2.5 ms | 99.99% | 0 |
-| [2× load](loadtest/results/ride-200rps.json) | 200 | 400 | 11.1 ms | 17.5 ms | 89.3 ms | 2.5 ms | 98.0% | 0 |
-| [3× load](loadtest/results/ride-300rps.json) | 300 | 600 | 2.9 ms | 153.5 ms | 157.1 ms | 2.7 ms | 4.9% | 0 |
-| [ETA service stopped](loadtest/results/eta-down.json) | 100 | 300 | 2.9 ms | **4.1 ms** | 5.7 ms | 2.4 ms | 0% | 0 |
+| [baseline](loadtest/results/baseline.json) | 100 | 300 | **9.6 ms** | **13.3 ms** | 16.5 ms | 2.2 ms | 100% | 0 |
+| [2× load](loadtest/results/ride-200rps.json) | 200 | 400 | 11.5 ms | 24.3 ms | 120.8 ms | 3.3 ms | 92.8% | 0 |
+| [3× load](loadtest/results/ride-300rps.json) | 300 | 600 | 3.6 ms | 156.2 ms | 178.5 ms | 7.7 ms | 9.4% | 0 |
+| [ETA service stopped](loadtest/results/eta-down.json) | 100 | 300 | 2.7 ms | **3.7 ms** | 4.7 ms | 2.1 ms | 0% | 0 |
 
 How to read these rows:
 
-- **Up to 200 rides/s** almost every ride is ranked by the model, with p95
-  under 20 ms.
-- **At 300 rides/s the ETA tier saturates** (4 uvicorn workers). The matcher
-  stays up: 95% of rides fall back to the heuristic, nothing fails, and pings
-  are unaffected. p50 drops because a fallback skips the network call; p95
-  sits at the 150 ms deadline. k6 could not start 25 of the ~36,000
-  scheduled rides on time (`dropped_iterations`), so the offered load was
-  very slightly below 300/s.
-- **With the ETA container stopped** every ride is still matched, and only
-  81 of the 12,000 rides (0.7%) waited for the 150 ms deadline: the ~20 that
-  filled the failure window at the start, then one probe per 2 s cooldown.
-  Before the breaker had a half-open state, 1,115 rides (9.3%) waited, because
-  after each cooldown every in-flight call went to the dead service until the
-  window filled again; p95 was the deadline itself (152.9 ms, now 4.1 ms).
-- The baseline and ETA-down rows include one extra `complete` request per
-  ride, which the first version of this test did not send (it freed drivers
-  through their next ping, which the busy-driver guard now ignores); the
-  baseline was 10.6 ms p50 and 15.5 ms p95 then. The 2× and 3× rows are
-  still from that first version.
+- **At 100 rides/s** the model ranks every ride.
+- **200 rides/s is close to the limit** of 4 uvicorn workers on this laptop:
+  the median barely moves, but latency spikes open the breaker now and then
+  and 7% of rides use the heuristic.
+- **At 300 rides/s the ETA tier saturates.** The matcher stays up: 91% of
+  rides fall back to the heuristic, nothing fails, and ping p95 stays under
+  8 ms. p50 drops because a fallback skips the network call; p95 sits at the
+  150 ms deadline. k6 could not start 105 of the ~36,000 scheduled rides on
+  time (`dropped_iterations`), so the offered load was slightly below 300/s.
+- **With the ETA container stopped** every ride is still matched and almost
+  none waits for the deadline. When the half-open breaker was added, it cut
+  the rides that waited the full 150 ms from 1,115 of 12,000 to 81, and p95
+  from 152.9 ms to 4.1 ms.
 
 **What the first load test found.** The [first 100 rides/s run](loadtest/results/first-run.md) had p95 37 ms
 and **35% fallbacks**, of which only 151 were real timeouts. The other 4,046
@@ -204,7 +241,7 @@ for 5 seconds. Three changes fixed it:
 | Timeout + heuristic fallback, never an error | A rider should get a driver even when the ML tier is down; a rough ETA is better than no match | The fallback ranks by straight-line distance, which is wrong across rivers and highways |
 | Fallback reason as a metric label and a JSON log line | `timeout`, `http_5xx`, `http_4xx`, `connection_error`, `bad_response` and `circuit_open` need different fixes | Label set is closed, so cardinality stays bounded |
 | Rank by ETA, claim in rank order | The nearest driver is often not the fastest; walking down the list handles lost races without an error | Under heavy contention a rider can lose all k candidates and get a 404 while drivers further away are still free (the concurrency test shows it) |
-| Zone-centroid features | TLC records since 2016 carry only pickup/dropoff zone IDs, not coordinates | Two points in the same zone look identical to the model; see Limitations |
+| Train on 2015 coordinates instead of 2024 zones | Zone-level features cannot separate drivers a few hundred metres apart, which is the only question the matcher asks | Traffic has changed since 2015, so absolute ETAs are dated; the ranking matters more here |
 | Same `build_features` for training and serving | Removes a whole class of train/serve skew bugs | Training pays for a small amount of per-row work it could vectorise further |
 | Go standard library router (`net/http` patterns) | Go 1.22+ routes `POST /v1/drivers/{id}/location` natively, so there is no framework dependency | No middleware ecosystem; latency instrumentation is 20 lines written by hand |
 
@@ -213,10 +250,10 @@ for 5 seconds. Three changes fixed it:
 - **The model predicts taxi trip time, not driver-to-pickup time.** A driver
   heading to a pickup is not a metered trip, but it is the closest public
   proxy. A production system would train on its own pickup legs.
-- **Zone resolution.** Coordinates are snapped to one of 263 taxi-zone
-  centroids before prediction, so the model cannot tell apart two points in
-  the same zone, and requests more than 5 km from any NYC zone get a 422 (the
-  matcher then falls back). Areas outside NYC are out of scope.
+- **Old traffic, short legs.** The model reflects early 2015, and ETAs under
+  500 m are scaled rather than learnt. Requests more than 5 km from any NYC
+  taxi zone get a 422 (the matcher then falls back).
+- **Sampled hours.** Training trips come from the first minutes of each hour.
 - **One Redis, no persistence.** Rides and idempotency keys live in Redis
   with a TTL (3 h and 10 min) and Redis runs without persistence, so a Redis
   restart loses rides in progress. A production system would write rides to
@@ -235,6 +272,8 @@ Requires Docker with Compose v2.
 ```bash
 docker compose up -d --build --wait
 ```
+
+If port 8000 is taken, set `ETA_PORT`, e.g. `ETA_PORT=8001 docker compose up -d`.
 
 | URL | What |
 |---|---|
@@ -275,7 +314,7 @@ cd services/eta && pip install -r requirements-dev.txt && pytest
 | `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first |
 | `internal/store` (real Redis) | radius and ordering; offline drivers excluded; stale drivers skipped and evicted; 32 concurrent claims on one driver produce exactly one winner |
 | `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver |
-| `services/eta/tests` | features; monotone ETAs; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
+| `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs gofmt, vet
 and the Go tests with `-race` against a Redis service container, then pytest,
@@ -287,15 +326,16 @@ and the fallback path (with the ETA container stopped).
 ```bash
 cd services/eta
 pip install -r training/requirements.txt
-# download yellow_tripdata_2024-0{1,2,3}.parquet, taxi_zones.zip and
-# taxi_zone_lookup.csv from the TLC page into ../../data/raw, then:
-python training/build_zones.py ../../data/raw/taxi_zones.zip ../../data/raw/taxi_zone_lookup.csv model/zone_centroids.csv
-python training/train.py --data ../../data/raw --out model
+python training/download_2015.py ../../data/raw/nyc2015 2015-01 2015-02 2015-03  # slow, resumable
+python training/train.py --data ../../data/raw/nyc2015 --out model
 ```
 
-Training takes about 13 minutes on the laptop above and rewrites
-`model/eta_model.joblib` and `model/metrics.json`. Update `FALLBACK_SPEED_KMH`
-in `docker-compose.yml` if `heuristic_speed_kmh` changes.
+Training takes about 3 minutes on the laptop above and rewrites
+`model/eta_model.joblib` and `model/metrics.json`. Copy
+`heuristic_speed_kmh` and `heuristic_speed_kmh_by_hour` into
+`docker-compose.yml` if they change. `model/zone_centroids.csv` (used only to
+check that a point is in NYC) comes from `training/build_zones.py`, and
+`training/compare_v1.py` reproduces the v1 comparison.
 
 ## Layout
 

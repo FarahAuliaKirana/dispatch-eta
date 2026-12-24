@@ -1,107 +1,224 @@
 {
+  "model": "v2-coordinates",
+  "data": "NYC TLC yellow taxi 2015, first 1,000 trips of every hour, with coordinates (download_2015.py)",
   "split": {
-    "train": "2024-01",
-    "validation": "2024-02",
-    "refit": "2024-01..02",
-    "test": "2024-03"
+    "train": "2015-01",
+    "validation": "2015-02",
+    "refit": "2015-01..02",
+    "test": "2015-03"
   },
   "rows": {
-    "train": 2898770,
-    "validation": 2945226,
-    "test": 3507352
+    "train": 708818,
+    "validation": 647050,
+    "test": 716811
   },
   "filters": {
     "min_s": 60,
     "max_s": 10800,
-    "max_straight_line_kmh": 100
+    "max_straight_line_kmh": 100,
+    "min_straight_line_km": 0.1,
+    "short_leg_km": 0.5,
+    "bbox": [
+      40.49,
+      40.92,
+      -74.27,
+      -73.68
+    ]
   },
   "search": [
     {
       "max_iter": 100,
       "learning_rate": 0.2,
       "max_leaf_nodes": 255,
-      "val_mae_s": 203.4,
-      "predict_8_rows_ms": 4.29,
-      "fit_s": 35.5
+      "val_mae_s": 165.0,
+      "val_mae_short_s": 126.3,
+      "predict_8_rows_ms": 1.2,
+      "fit_s": 11.4
     },
     {
       "max_iter": 150,
       "learning_rate": 0.15,
       "max_leaf_nodes": 255,
-      "val_mae_s": 202.8,
-      "predict_8_rows_ms": 5.77,
-      "fit_s": 50.0
+      "val_mae_s": 164.2,
+      "val_mae_short_s": 125.9,
+      "predict_8_rows_ms": 1.97,
+      "fit_s": 13.1
     },
     {
-      "max_iter": 300,
-      "learning_rate": 0.1,
-      "max_leaf_nodes": 63,
-      "val_mae_s": 204.5,
-      "predict_8_rows_ms": 10.03,
-      "fit_s": 53.9
-    },
-    {
-      "max_iter": 300,
+      "max_iter": 200,
       "learning_rate": 0.1,
       "max_leaf_nodes": 255,
-      "val_mae_s": 202.3,
-      "predict_8_rows_ms": 10.04,
-      "fit_s": 84.9
+      "val_mae_s": 164.2,
+      "val_mae_short_s": 125.9,
+      "predict_8_rows_ms": 2.77,
+      "fit_s": 20.5
+    },
+    {
+      "max_iter": 300,
+      "learning_rate": 0.1,
+      "max_leaf_nodes": 127,
+      "val_mae_s": 164.9,
+      "val_mae_short_s": 126.3,
+      "predict_8_rows_ms": 3.38,
+      "fit_s": 16.6
     },
     {
       "max_iter": 600,
       "learning_rate": 0.05,
       "max_leaf_nodes": 255,
-      "val_mae_s": 202.1,
-      "predict_8_rows_ms": 27.72,
-      "fit_s": 176.7
+      "val_mae_s": 162.8,
+      "val_mae_short_s": 125.0,
+      "predict_8_rows_ms": 7.85,
+      "fit_s": 50.8
     }
   ],
   "chosen": {
     "max_iter": 100,
     "learning_rate": 0.2,
     "max_leaf_nodes": 255,
-    "val_mae_s": 203.4,
-    "predict_8_rows_ms": 4.29,
-    "fit_s": 35.5
+    "val_mae_s": 165.0,
+    "val_mae_short_s": 126.3,
+    "predict_8_rows_ms": 1.2,
+    "fit_s": 11.4
   },
-  "refit_seconds": 74.7,
-  "heuristic_speed_kmh": 12.71,
+  "refit_seconds": 17.8,
+  "heuristic_speed_kmh": 14.49,
+  "heuristic_speed_kmh_by_hour": [
+    16.95,
+    18.1,
+    18.65,
+    19.14,
+    20.31,
+    23.17,
+    21.24,
+    17.64,
+    13.76,
+    12.26,
+    11.94,
+    11.79,
+    11.41,
+    11.54,
+    11.49,
+    11.22,
+    11.7,
+    12.24,
+    11.83,
+    12.23,
+    13.43,
+    14.62,
+    15.32,
+    15.96
+  ],
+  "p90_bands": [
+    {
+      "min_s": 0,
+      "max_s": 300,
+      "multiplier": 1.8221,
+      "n": 115197
+    },
+    {
+      "min_s": 300,
+      "max_s": 600,
+      "multiplier": 1.5752,
+      "n": 228043
+    },
+    {
+      "min_s": 600,
+      "max_s": 1200,
+      "multiplier": 1.4982,
+      "n": 220065
+    },
+    {
+      "min_s": 1200,
+      "max_s": 2400,
+      "multiplier": 1.454,
+      "n": 77439
+    },
+    {
+      "min_s": 2400,
+      "max_s": null,
+      "multiplier": 1.4603,
+      "n": 6306
+    }
+  ],
   "test": {
     "model": {
-      "mae_s": 213.6,
-      "median_ae_s": 138.8,
-      "p90_ae_s": 453.3,
-      "mape_pct": 26.9,
-      "within_2min_pct": 44.4,
-      "n": 3507352
+      "mae_s": 165.9,
+      "median_ae_s": 91.1,
+      "p90_ae_s": 374.3,
+      "mape_pct": 20.7,
+      "within_2min_pct": 60.0,
+      "n": 716811
     },
     "heuristic": {
-      "mae_s": 453.0,
-      "median_ae_s": 230.2,
-      "p90_ae_s": 1046.3,
-      "mape_pct": 45.6,
-      "within_2min_pct": 29.0,
-      "n": 3507352
-    },
-    "model_cross_zone": {
-      "mae_s": 215.4,
-      "median_ae_s": 141.3,
-      "p90_ae_s": 457.1,
-      "mape_pct": 25.8,
-      "within_2min_pct": 43.7,
-      "n": 3368805
-    },
-    "heuristic_cross_zone": {
-      "mae_s": 459.6,
-      "median_ae_s": 232.0,
-      "p90_ae_s": 1070.8,
+      "mae_s": 395.2,
+      "median_ae_s": 195.0,
+      "p90_ae_s": 932.5,
       "mape_pct": 44.5,
-      "within_2min_pct": 29.1,
-      "n": 3368805
+      "within_2min_pct": 35.8,
+      "n": 716811
+    },
+    "model_short_trips": {
+      "mae_s": 124.3,
+      "median_ae_s": 73.1,
+      "p90_ae_s": 273.0,
+      "mape_pct": 23.3,
+      "within_2min_pct": 68.9,
+      "n": 446905
+    },
+    "heuristic_short_trips": {
+      "mae_s": 198.2,
+      "median_ae_s": 124.9,
+      "p90_ae_s": 457.9,
+      "mape_pct": 36.1,
+      "within_2min_pct": 48.6,
+      "n": 446905
+    },
+    "heuristic_by_hour": {
+      "mae_s": 341.6,
+      "median_ae_s": 163.0,
+      "p90_ae_s": 798.3,
+      "mape_pct": 38.2,
+      "within_2min_pct": 40.1,
+      "n": 716811
+    },
+    "heuristic_by_hour_short_trips": {
+      "mae_s": 179.0,
+      "median_ae_s": 114.8,
+      "p90_ae_s": 402.1,
+      "mape_pct": 33.3,
+      "within_2min_pct": 51.6,
+      "n": 446905
+    },
+    "p90_coverage_pct": 91.3,
+    "p90_coverage_short_pct": 90.6,
+    "pairwise_all": {
+      "model": {
+        "accuracy_pct": 89.1,
+        "tie_pct": 0.1,
+        "n_pairs": 496043
+      },
+      "heuristic_distance": {
+        "accuracy_pct": 84.8,
+        "tie_pct": 0.1,
+        "n_pairs": 496043
+      }
+    },
+    "pairwise_short": {
+      "model": {
+        "accuracy_pct": 86.0,
+        "tie_pct": 0.2,
+        "n_pairs": 284962
+      },
+      "heuristic_distance": {
+        "accuracy_pct": 80.1,
+        "tie_pct": 0.2,
+        "n_pairs": 284962
+      }
     }
   },
   "predict_budget_ms": 5.0,
-  "predict_8_rows_ms": 4.209,
+  "mae_tolerance": 0.01,
+  "predict_8_rows_ms": 1.225,
   "sklearn": "1.6.1"
 }

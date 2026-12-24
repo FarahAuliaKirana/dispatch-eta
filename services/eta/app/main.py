@@ -47,13 +47,13 @@ class BatchRequest(BaseModel):
 class CandidateEta(BaseModel):
     id: str
     eta_seconds: float
+    eta_p90_seconds: float | None = Field(
+        description="90% of trips with this predicted ETA took at most this long (calibrated on the validation month)")
     distance_km: float
-    origin_zone: int
 
 
 class BatchResponse(BaseModel):
     model_version: str
-    pickup_zone: int
     etas: list[CandidateEta]
 
 
@@ -116,10 +116,10 @@ def create_app(model_dir: str | None = None) -> FastAPI:
         PREDICTIONS.inc(len(preds))
         return BatchResponse(
             model_version=model.version,
-            pickup_zone=preds[0].destination_zone,
             etas=[
                 CandidateEta(id=c.id, eta_seconds=round(p.eta_seconds, 1),
-                             distance_km=round(p.distance_km, 3), origin_zone=p.origin_zone)
+                             eta_p90_seconds=None if p.eta_p90_seconds is None else round(p.eta_p90_seconds, 1),
+                             distance_km=round(p.distance_km, 3))
                 for c, p in zip(req.candidates, preds)
             ],
         )
