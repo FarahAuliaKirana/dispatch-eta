@@ -77,6 +77,24 @@ func (f fakeMatcher) Complete(_ context.Context, id string, _ geo.Point) error {
 	return f.err
 }
 
+func rideErr(id string, err error) error {
+	switch id {
+	case "missing":
+		return store.ErrRideNotFound
+	case "done":
+		return store.ErrRideState
+	}
+	return err
+}
+
+func (f fakeMatcher) Cancel(_ context.Context, id string) error { return rideErr(id, f.err) }
+
+func (f fakeMatcher) Reject(_ context.Context, id, _ string) error { return rideErr(id, f.err) }
+
+func (f fakeMatcher) Ride(_ context.Context, id string) (*matching.RideView, error) {
+	return &matching.RideView{RideID: id, Status: store.StatusAssigned}, rideErr(id, f.err)
+}
+
 func do(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
@@ -228,5 +246,32 @@ func TestNoDriverDoesNotBurnIdempotencyKey(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if _, kept := idem.m["u1k"]; rec.Code != 404 || kept {
 		t.Fatalf("a retry after no_driver must run again: code %d kept=%v", rec.Code, kept)
+	}
+}
+
+func TestCancelRejectAndRideStatusCodes(t *testing.T) {
+	h := New(&fakeLocations{}, fakeMatcher{}, newIdem(), quiet).Handler()
+	down := New(&fakeLocations{}, fakeMatcher{err: errors.New("redis down")}, newIdem(), quiet).Handler()
+	driver := `{"driver_id":"d1"}`
+	for _, c := range []struct {
+		h                  http.Handler
+		method, path, body string
+		want               int
+	}{
+		{h, "GET", "/v1/rides/r1", "", 200},
+		{h, "GET", "/v1/rides/missing", "", 404},
+		{h, "POST", "/v1/rides/r1/cancel", "", 204},
+		{h, "POST", "/v1/rides/missing/cancel", "", 404},
+		{h, "POST", "/v1/rides/done/cancel", "", 409},
+		{down, "POST", "/v1/rides/r1/cancel", "", 503},
+		{h, "POST", "/v1/rides/r1/reject", driver, 204},
+		{h, "POST", "/v1/rides/r1/reject", `{}`, 400},
+		{h, "POST", "/v1/rides/missing/reject", driver, 404},
+		{h, "POST", "/v1/rides/done/reject", driver, 409},
+		{down, "POST", "/v1/rides/r1/reject", driver, 503},
+	} {
+		if rec := do(t, c.h, c.method, c.path, c.body); rec.Code != c.want {
+			t.Errorf("%s %s %s: got %d want %d", c.method, c.path, c.body, rec.Code, c.want)
+		}
 	}
 }

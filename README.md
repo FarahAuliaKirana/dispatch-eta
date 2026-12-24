@@ -54,12 +54,29 @@ flowchart LR
 
 Claiming a driver also writes the ride, in the same Lua script as the
 `ZREM`: who was assigned, the predicted ETA (and p90 when the model gave
-one), its source and the model version. Two more calls close the loop:
+one), its source and the model version. The rest of the ride:
 
 | Call | Effect |
 |---|---|
 | `POST /v1/rides/{id}/arrived` | stamps the real pickup time and returns `predicted_s`, `actual_s`, `error_s`; feeds `matching_eta_abs_error_seconds` and `matching_eta_signed_error_seconds` (by source) and `matching_eta_p90_covered_total`. A retried call returns the first outcome and is not counted twice. |
 | `POST /v1/rides/{id}/complete` | frees the driver at the drop-off point |
+| `POST /v1/rides/{id}/cancel` | ends the ride before the trip, also after arrival when the rider does not show up, and frees the driver |
+| `POST /v1/rides/{id}/reject` with `{"driver_id"}` | the driver turns the ride down; the matcher assigns the next best driver under the same ride id |
+| `GET /v1/rides/{id}` | current status, driver and ETA; this is how the rider learns about a new driver |
+
+A ride is `assigned`, `arrived`, `completed`, `cancelled`, `searching`
+(between a rejection and the next driver) or `no_driver` (nobody left to
+ask). A call that does not fit the state gets a `409`.
+
+- A driver who rejected a ride is never asked again about that ride, but can
+  get other rides.
+- `cancel` and `reject` can be retried. A late retry of a rejection does not
+  take the ride away from the next driver, which is why it carries the driver
+  id, and a late call about an old ride never frees a driver from a new one.
+- If a cancellation arrives while a new driver is being searched, the ride
+  stays cancelled and that driver is not claimed.
+- The freed driver is offered again from its next `available` ping, because
+  the position is not tracked during a ride.
 
 Every match logs an `eta_prediction` line and every arrival an
 `eta_outcome` line with the same `ride_id`, so predictions can be joined
@@ -78,7 +95,7 @@ Three failure modes that a happy-path test never hits:
 | Problem | What happens without a guard | Guard |
 |---|---|---|
 | A rider's app times out on `POST /v1/rides` and retries | the retry claims a second driver; the first one drives to a rider who is not waiting | optional `Idempotency-Key` header. The first request reserves `idem:{rider}:{key}` with `SET NX` (10 min TTL) and stores its response; a retry gets the same ride back with `Idempotent-Replayed: true`, a retry that arrives while the first is still running gets `409`. A `404 no_driver` or an error releases the key, so a later retry runs again. |
-| A driver app keeps sending `available: true` during a trip | the driver re-enters the geo set and is offered to a second rider | the location update is a Lua script that skips `GEOADD` while `driver:{id}:ride` exists; the position is still refreshed and the ping is counted in `matching_busy_available_ignored_total` |
+| A driver app keeps sending `available: true` during a trip | the driver re-enters the geo set and is offered to a second rider | the location update is a Lua script that skips `GEOADD` while `driver:{id}:ride` exists; the last-seen time is still refreshed and the ping is counted in `matching_busy_available_ignored_total` |
 | The ETA service is down for a long time | after each breaker cooldown, every in-flight ride goes to the dead service and waits the full deadline until the failure window fills again | half-open breaker: after the cooldown exactly one probe call goes through while all others keep falling back; a successful probe closes the breaker, a failed one reopens it |
 
 ## Results
@@ -351,6 +368,15 @@ for 5 seconds. Three changes fixed it:
   with a TTL (3 h and 10 min) and Redis runs without persistence, so a Redis
   restart loses rides in progress. A production system would write rides to
   a database and keep Redis for the hot geo index.
+- **Abandoned rides hold their driver.** A ride that is never completed or
+  cancelled, for example because the driver's phone dies, blocks the driver
+  until the 3 h TTL runs out. Nothing detects this earlier.
+- **No push messages.** Apps have to poll `GET /v1/rides/{id}`. Replaying an
+  `Idempotency-Key` returns the first response, which may name a driver who
+  rejected the ride since, and a rider who got `no_driver` or cancelled needs
+  a new key.
+- **Rejections are not learnt from.** The ranking ignores how often a driver
+  says no, and there is no penalty for it.
 - **Idempotency is opt-in and per rider.** Clients that do not send
   `Idempotency-Key` can still double-book on a retry.
 - **Single-machine load test.** The load generator shares the CPU with the
@@ -408,7 +434,7 @@ cd services/eta && pip install -r requirements-dev.txt && pytest
 | `internal/eta` | each failure mode maps to the right fallback reason; the timeout bounds latency; the caller's deadline wins; the breaker opens on a failure ratio, ignores sparse failures and closes after cooldown |
 | `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first; a single candidate is claimed before the model is asked, and the loser spends no model call |
 | `internal/store` (real Redis) | radius and ordering; offline drivers excluded; stale drivers skipped and evicted; 32 concurrent claims on one driver produce exactly one winner |
-| `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver |
+| `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver; cancel and reject, their retries, and a cancel racing a rejection never leave a driver blocked |
 | `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; greedy and batch assignment in the simulation; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs gofmt, vet

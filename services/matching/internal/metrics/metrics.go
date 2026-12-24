@@ -26,7 +26,7 @@ var (
 
 	Matches = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "matching_matches_total",
-		Help: "Ride requests by result.",
+		Help: "Assignment attempts by result: ride requests plus rematches after a rejection.",
 	}, []string{"result"})
 
 	Candidates = promauto.NewHistogram(prometheus.HistogramOpts{
@@ -66,6 +66,16 @@ var (
 	IdempotentReplays = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "matching_idempotent_replays_total",
 		Help: "Ride requests answered from a stored response because the Idempotency-Key was seen before.",
+	})
+
+	RidesCancelled = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "matching_rides_cancelled_total",
+		Help: "Cancelled rides, by the state they were in.",
+	}, []string{"was"})
+
+	RidesRejected = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "matching_rides_rejected_total",
+		Help: "Assignments turned down by the driver.",
 	})
 
 	BreakerOpen = promauto.NewGauge(prometheus.GaugeOpts{

@@ -36,6 +36,9 @@ type Matcher interface {
 	Request(ctx context.Context, riderID string, pickup geo.Point) (*matching.Match, error)
 	Arrived(ctx context.Context, rideID string) (*matching.Outcome, error)
 	Complete(ctx context.Context, rideID string, dropoff geo.Point) error
+	Cancel(ctx context.Context, rideID string) error
+	Reject(ctx context.Context, rideID, driverID string) error
+	Ride(ctx context.Context, rideID string) (*matching.RideView, error)
 }
 
 type Server struct {
@@ -57,6 +60,9 @@ func (s *Server) Handler() http.Handler {
 	}
 	route("POST /v1/drivers/{id}/location", s.postLocation)
 	route("POST /v1/rides", s.postRide)
+	route("GET /v1/rides/{id}", s.getRide)
+	route("POST /v1/rides/{id}/cancel", s.postCancel)
+	route("POST /v1/rides/{id}/reject", s.postReject)
 	route("POST /v1/rides/{id}/arrived", s.postArrived)
 	route("POST /v1/rides/{id}/complete", s.postComplete)
 	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
@@ -168,15 +174,56 @@ func (s *Server) postRide(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) postArrived(w http.ResponseWriter, r *http.Request) {
 	o, err := s.matcher.Arrived(r.Context(), r.PathValue("id"))
+	if s.rideErr(w, r, "arrived_failed", err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, o)
+}
+
+func (s *Server) getRide(w http.ResponseWriter, r *http.Request) {
+	v, err := s.matcher.Ride(r.Context(), r.PathValue("id"))
+	if s.rideErr(w, r, "get_ride_failed", err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+func (s *Server) postCancel(w http.ResponseWriter, r *http.Request) {
+	if s.rideErr(w, r, "cancel_failed", s.matcher.Cancel(r.Context(), r.PathValue("id"))) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) postReject(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		DriverID string `json:"driver_id"`
+	}
+	if err := decode(r, &b); err != nil || b.DriverID == "" || len(b.DriverID) > 64 {
+		writeErr(w, http.StatusBadRequest, "body must be {driver_id}")
+		return
+	}
+	if s.rideErr(w, r, "reject_failed", s.matcher.Reject(r.Context(), r.PathValue("id"), b.DriverID)) {
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// rideErr writes the response for a failed call on an existing ride and
+// reports whether there was an error.
+func (s *Server) rideErr(w http.ResponseWriter, r *http.Request, event string, err error) bool {
 	switch {
+	case err == nil:
+		return false
 	case errors.Is(err, store.ErrRideNotFound):
 		writeErr(w, http.StatusNotFound, "ride_not_found")
-	case err != nil:
-		s.log.Error("arrived_failed", "ride_id", r.PathValue("id"), "error", err.Error())
-		writeErr(w, http.StatusServiceUnavailable, "store unavailable")
+	case errors.Is(err, store.ErrRideState):
+		writeErr(w, http.StatusConflict, "ride_state_conflict")
 	default:
-		writeJSON(w, http.StatusOK, o)
+		s.log.Error(event, "ride_id", r.PathValue("id"), "error", err.Error())
+		writeErr(w, http.StatusServiceUnavailable, "store unavailable")
 	}
+	return true
 }
 
 func (s *Server) postComplete(w http.ResponseWriter, r *http.Request) {
@@ -189,16 +236,10 @@ func (s *Server) postComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := geo.Point{Lat: *b.Lat, Lon: *b.Lon}
-	err := s.matcher.Complete(r.Context(), r.PathValue("id"), p)
-	switch {
-	case errors.Is(err, store.ErrRideNotFound):
-		writeErr(w, http.StatusNotFound, "ride_not_found")
-	case err != nil:
-		s.log.Error("complete_failed", "ride_id", r.PathValue("id"), "error", err.Error())
-		writeErr(w, http.StatusServiceUnavailable, "store unavailable")
-	default:
-		w.WriteHeader(http.StatusNoContent)
+	if s.rideErr(w, r, "complete_failed", s.matcher.Complete(r.Context(), r.PathValue("id"), p)) {
+		return
 	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {

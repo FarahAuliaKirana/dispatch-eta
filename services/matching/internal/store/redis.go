@@ -6,6 +6,7 @@
 //	drivers:seen       ZSET driver id -> unix seconds of the last location ping
 //	driver:{id}:ride   ride id while the driver is on a ride (see rides.go)
 //	ride:{id}          HASH ride state, prediction and outcome (see rides.go)
+//	ride:{id}:rejected SET of drivers who turned the ride down
 //
 // A driver is matchable only if it is in drivers:available and its last ping is
 // recent; a phone that drops off the network stops being offered after MaxAge.

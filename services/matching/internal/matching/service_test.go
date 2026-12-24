@@ -47,6 +47,18 @@ func (f *fakeStore) SetPrediction(_ context.Context, ride store.Ride) error {
 
 func (f *fakeStore) Complete(context.Context, string, geo.Point) error { return nil }
 
+// Rejections and cancellations are tested against real Redis in ../../integration.
+func (f *fakeStore) GetRide(context.Context, string) (*store.Ride, error) {
+	return nil, store.ErrRideNotFound
+}
+func (f *fakeStore) Cancel(context.Context, string) (string, error) {
+	return "", store.ErrRideNotFound
+}
+func (f *fakeStore) Reject(context.Context, string, string) (*store.Ride, []string, bool, error) {
+	return nil, nil, false, store.ErrRideNotFound
+}
+func (f *fakeStore) MarkNoDriver(context.Context, string) error { return nil }
+
 func (f *fakeStore) Nearby(context.Context, geo.Point, float64, int, time.Duration) ([]store.Candidate, error) {
 	return f.cands, f.err
 }
