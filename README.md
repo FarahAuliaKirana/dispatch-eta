@@ -42,7 +42,8 @@ flowchart LR
    from the geo set, so a phone that loses signal stops being offered.
 2. The k = 8 survivors go to the ETA service in **one batch call** with a
    150 ms deadline.
-3. Candidates are ranked by ETA, not by distance (a driver 300 m away across
+3. A single candidate is claimed right away and gets its ETA afterwards.
+   Otherwise candidates are ranked by ETA, not by distance (a driver 300 m away across
    the river is not the closest in time).
 4. The best driver is claimed with `ZREM drivers:available <id>`. Redis runs
    commands one at a time and `ZREM` returns 1 only for the caller that
@@ -263,6 +264,48 @@ How to read these rows:
   the rides that waited the full 150 ms from 1,115 of 12,000 to 81, and p95
   from 152.9 ms to 4.1 ms.
 
+#### Rush hour with a fleet that can run out
+
+The runs above keep supply constant on purpose.
+[`loadtest/realistic.js`](loadtest/realistic.js) does the opposite: 70% of
+pickups are around Penn Station, demand jumps from 30 to 100 riders/s for
+45 s, every driver pings every 5 s, and a matched driver stays busy for the
+pickup plus the trip (played 120 times faster than real time). A rider who
+gets "no driver" retries up to 4 times with the same `Idempotency-Key`, then
+gives up.
+
+| During the 45 s spike (~4,460 riders) | 1,200 drivers | 400 drivers | 400 drivers, before the fix below |
+|---|---:|---:|---:|
+| Matched at the first try | 100% | 16.7% | 16.7% |
+| Matched after retries | 100% | 46.0% | 45.6% |
+| ETA from the model | 100% | **78.7%** | **29.5%** |
+| Ride call p50 / p95 | 10.3 / 16.3 ms | 1.8 / **40.8 ms** | 1.8 / **153.3 ms** |
+| Median predicted ETA | 316 s | 522 s | 535 s |
+| HTTP errors | 0 | 0 | 0 |
+
+Results: [ample](loadtest/results/rush-ample.json),
+[scarce](loadtest/results/rush.json),
+[scarce, before the fix](loadtest/results/rush-before-fix.json).
+
+- **With 1,200 drivers the spike is invisible** in latency and match rate.
+- **With 400 drivers the fleet runs out**, and no code in the matcher changes
+  that: about half of the riders in the spike give up. After it, 97% are
+  matched again. p50 is low because "no driver" is a fast answer.
+- **The shortage also took down the model tier**, which the constant-supply
+  test could not show. ETA calls slowed from 3 to 80 ms although the service
+  handled fewer of them than in the 1,200-driver run. Each freed driver was
+  seen by many waiting riders at once, all of them asked the model to rank
+  that single driver, and all but one then lost the claim. The slower the
+  model got, the more riders saw the same driver before it was taken.
+- **The fix:** with one candidate there is nothing to rank, so the matcher now
+  claims first and asks for the ETA afterwards, for the winner only. The model
+  answered 79% of spike matches instead of 30% (81% in a repeat run). It does
+  not create drivers, so the match rate is the same.
+
+Limits of this test: trips are random within the box, a freed driver's next
+ping reports that driver's own random walk rather than the drop-off, and only
+the time inside a ride is sped up, not retries.
+
 **What the first load test found.** The [first 100 rides/s run](loadtest/results/first-run.md) had p95 37 ms
 and **35% fallbacks**, of which only 151 were real timeouts. The other 4,046
 came from the circuit breaker, which opened after 5 consecutive failures and
@@ -343,6 +386,8 @@ curl -X POST localhost:8080/v1/rides -H 'Content-Type: application/json' \
 # load tests (results are written to loadtest/results/<TAG>.json)
 docker compose run --rm k6 run dispatch.js
 docker compose run --rm -e TAG=ride-200rps -e RIDE_RPS=200 -e PING_RPS=400 -e DRIVERS=4000 k6 run dispatch.js
+docker compose run --rm k6 run realistic.js
+docker compose run --rm -e TAG=rush-ample -e DRIVERS=1200 k6 run realistic.js
 docker compose stop eta && docker compose run --no-deps --rm -e TAG=eta-down k6 run dispatch.js
 ```
 
@@ -361,7 +406,7 @@ cd services/eta && pip install -r requirements-dev.txt && pytest
 | Suite | What it proves |
 |---|---|
 | `internal/eta` | each failure mode maps to the right fallback reason; the timeout bounds latency; the caller's deadline wins; the breaker opens on a failure ratio, ignores sparse failures and closes after cooldown |
-| `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first |
+| `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first; a single candidate is claimed before the model is asked, and the loser spends no model call |
 | `internal/store` (real Redis) | radius and ordering; offline drivers excluded; stale drivers skipped and evicted; 32 concurrent claims on one driver produce exactly one winner |
 | `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver |
 | `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; greedy and batch assignment in the simulation; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
@@ -393,6 +438,6 @@ check that a point is in NYC) comes from `training/build_zones.py`, and
 services/matching/   Go: cmd/matching, internal/{api,matching,eta,store,geo,metrics}, integration/
 services/eta/        FastAPI app/, training/, model/ (artifact + metrics), tests/
 deploy/              Prometheus scrape config, Grafana datasource + dashboard
-loadtest/            k6 script and recorded results
+loadtest/            k6 scripts and recorded results
 tools/               candidate probe and dispatch simulation
 ```

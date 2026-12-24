@@ -35,6 +35,16 @@ func (f *fakeStore) MarkArrived(_ context.Context, id string, at time.Time) (*st
 	return nil, false, store.ErrRideNotFound
 }
 
+func (f *fakeStore) SetPrediction(_ context.Context, ride store.Ride) error {
+	for i := range f.rides {
+		if f.rides[i].ID == ride.ID {
+			f.rides[i] = ride
+			return nil
+		}
+	}
+	return store.ErrRideNotFound
+}
+
 func (f *fakeStore) Complete(context.Context, string, geo.Point) error { return nil }
 
 func (f *fakeStore) Nearby(context.Context, geo.Point, float64, int, time.Duration) ([]store.Candidate, error) {
@@ -108,6 +118,42 @@ func TestAllCandidatesLostToOtherRequests(t *testing.T) {
 	svc := NewService(s, fakeEstimator{eta.Result{Seconds: []float64{1, 2, 3}, Source: "model"}}, cfg, quiet)
 	if _, err := svc.Request(context.Background(), "u1", geo.Point{}); !errors.Is(err, ErrNoDriver) {
 		t.Fatalf("want ErrNoDriver, got %v", err)
+	}
+}
+
+type countingEstimator struct {
+	fakeEstimator
+	calls int
+}
+
+func (c *countingEstimator) Estimate(ctx context.Context, p geo.Point, o []eta.Origin) eta.Result {
+	c.calls++
+	return c.fakeEstimator.Estimate(ctx, p, o)
+}
+
+func TestSingleCandidateIsClaimedBeforeTheModelIsAsked(t *testing.T) {
+	est := &countingEstimator{fakeEstimator: fakeEstimator{eta.Result{
+		Seconds: []float64{240}, P90Seconds: []float64{300}, Source: "model", ModelVersion: "v"}}}
+	s := &fakeStore{cands: threeDrivers()[:1]}
+	svc := NewService(s, est, cfg, quiet)
+
+	m, err := svc.Request(context.Background(), "u1", geo.Point{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.DriverID != "a" || m.ETASeconds != 240 || m.ETAP90Seconds != 300 || m.Considered != 1 {
+		t.Fatalf("unexpected match %+v", m)
+	}
+	if r := s.rides[0]; r.ID != m.RideID || r.ETASeconds != 240 || r.ETASource != "model" || r.RiderID != "u1" {
+		t.Fatalf("prediction not stored on the ride: %+v", r)
+	}
+
+	// the next rider sees the same, now taken, driver and must not spend a model call
+	if _, err := svc.Request(context.Background(), "u2", geo.Point{}); !errors.Is(err, ErrNoDriver) {
+		t.Fatalf("want ErrNoDriver, got %v", err)
+	}
+	if est.calls != 1 {
+		t.Fatalf("model asked %d times, want 1", est.calls)
 	}
 }
 

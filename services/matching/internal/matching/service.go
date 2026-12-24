@@ -24,6 +24,7 @@ var ErrNoDriver = errors.New("no driver available")
 type Store interface {
 	Nearby(ctx context.Context, p geo.Point, radiusKm float64, k int, maxAge time.Duration) ([]store.Candidate, error)
 	Claim(ctx context.Context, ride store.Ride) (bool, error)
+	SetPrediction(ctx context.Context, ride store.Ride) error
 	MarkArrived(ctx context.Context, rideID string, at time.Time) (*store.Ride, bool, error)
 	Complete(ctx context.Context, rideID string, dropoff geo.Point) error
 }
@@ -52,6 +53,9 @@ type Match struct {
 	ModelVersion   string  `json:"model_version,omitempty"`
 	Considered     int     `json:"candidates_considered"`
 }
+
+// sourcePending marks a ride whose driver was claimed before its ETA was known.
+const sourcePending = "pending"
 
 type Service struct {
 	store Store
@@ -82,6 +86,13 @@ func (s *Service) Request(ctx context.Context, riderID string, pickup geo.Point)
 	for i, c := range cands {
 		origins[i] = eta.Origin{ID: c.DriverID, Location: c.Location}
 	}
+
+	// With one candidate there is nothing to rank. In a shortage many riders
+	// see the same freed driver at once; if each asked the model first, all but
+	// one call would be wasted, and the added load would slow the winner too.
+	if len(cands) == 1 {
+		return s.claimThenEstimate(ctx, riderID, pickup, cands[0], origins)
+	}
 	res := s.eta.Estimate(ctx, pickup, origins)
 
 	order := make([]int, len(cands))
@@ -110,25 +121,59 @@ func (s *Service) Request(ctx context.Context, riderID string, pickup geo.Point)
 		if !ok {
 			continue
 		}
-		metrics.Matches.WithLabelValues("matched_" + res.Source).Inc()
-		// Prediction log: joined with eta_outcome on ride_id for offline evaluation.
-		s.log.Info("eta_prediction", "ride_id", rideID, "driver_id", cands[i].DriverID,
-			"eta_s", res.Seconds[i], "eta_p90_s", p90, "eta_source", res.Source, "model_version", res.ModelVersion,
-			"distance_km", cands[i].DistanceKm, "candidates", len(cands))
-		return &Match{
-			RideID:         rideID,
-			DriverID:       cands[i].DriverID,
-			ETASeconds:     res.Seconds[i],
-			ETAP90Seconds:  p90,
-			DistanceKm:     cands[i].DistanceKm,
-			ETASource:      res.Source,
-			FallbackReason: res.FallbackReason,
-			ModelVersion:   res.ModelVersion,
-			Considered:     len(cands),
-		}, nil
+		return s.matched(rideID, cands[i], res, i, len(cands)), nil
 	}
 	metrics.Matches.WithLabelValues("lost_race").Inc()
 	return nil, ErrNoDriver
+}
+
+// claimThenEstimate takes the only candidate first and asks for its ETA after,
+// so only the rider who won the driver spends a model call.
+func (s *Service) claimThenEstimate(ctx context.Context, riderID string, pickup geo.Point, c store.Candidate, origins []eta.Origin) (*Match, error) {
+	ride := store.Ride{ID: newID(), DriverID: c.DriverID, RiderID: riderID, CreatedAt: s.now(),
+		ETASource: sourcePending, Pickup: pickup}
+	ok, err := s.store.Claim(ctx, ride)
+	if err != nil {
+		metrics.Matches.WithLabelValues("error").Inc()
+		return nil, err
+	}
+	if !ok {
+		metrics.Matches.WithLabelValues("lost_race").Inc()
+		return nil, ErrNoDriver
+	}
+	res := s.eta.Estimate(ctx, pickup, origins)
+	m := s.matched(ride.ID, c, res, 0, 1)
+	ride.ETASeconds, ride.ETAP90Seconds, ride.ETASource = m.ETASeconds, m.ETAP90Seconds, m.ETASource
+	ride.FallbackReason, ride.ModelVersion = m.FallbackReason, m.ModelVersion
+	// The driver is already assigned, so a failed write must not fail the ride;
+	// it only leaves the ride out of the ETA evaluation.
+	if err := s.store.SetPrediction(context.WithoutCancel(ctx), ride); err != nil {
+		s.log.Error("prediction_store_failed", "ride_id", ride.ID, "error", err.Error())
+	}
+	return m, nil
+}
+
+// matched records a successful assignment of cands[i] and builds the response.
+func (s *Service) matched(rideID string, c store.Candidate, res eta.Result, i, considered int) *Match {
+	m := &Match{
+		RideID:         rideID,
+		DriverID:       c.DriverID,
+		ETASeconds:     res.Seconds[i],
+		DistanceKm:     c.DistanceKm,
+		ETASource:      res.Source,
+		FallbackReason: res.FallbackReason,
+		ModelVersion:   res.ModelVersion,
+		Considered:     considered,
+	}
+	if res.P90Seconds != nil {
+		m.ETAP90Seconds = res.P90Seconds[i]
+	}
+	metrics.Matches.WithLabelValues("matched_" + res.Source).Inc()
+	// Prediction log: joined with eta_outcome on ride_id for offline evaluation.
+	s.log.Info("eta_prediction", "ride_id", rideID, "driver_id", m.DriverID,
+		"eta_s", m.ETASeconds, "eta_p90_s", m.ETAP90Seconds, "eta_source", m.ETASource, "model_version", m.ModelVersion,
+		"distance_km", m.DistanceKm, "candidates", considered)
+	return m
 }
 
 func newID() string {
@@ -162,7 +207,7 @@ func (s *Service) Arrived(ctx context.Context, rideID string) (*Outcome, error) 
 		within := actual <= ride.ETAP90Seconds
 		o.WithinP90 = &within
 	}
-	if first {
+	if first && ride.ETASource != sourcePending {
 		metrics.ETAAbsError.WithLabelValues(ride.ETASource).Observe(math.Abs(o.ErrorS))
 		metrics.ETASignedError.WithLabelValues(ride.ETASource).Observe(o.ErrorS)
 		if o.WithinP90 != nil {

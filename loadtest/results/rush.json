@@ -1,0 +1,75 @@
+{
+  "tag": "rush",
+  "config": {
+    "drivers": 400,
+    "base_rps": 30,
+    "spike_rps": 100,
+    "hotspot_share": 0.7,
+    "speedup": 120,
+    "max_tries": 5
+  },
+  "phases": {
+    "before": {
+      "seconds": 45,
+      "riders": 1350,
+      "matched_first_try_pct": 100,
+      "matched_pct": 100,
+      "gave_up_pct": 0,
+      "eta_from_model_pct": 100,
+      "call_ms": {
+        "p50": 10.1,
+        "p95": 13,
+        "p99": 16.4
+      },
+      "time_to_match_ms": {
+        "p50": 11,
+        "p95": 14
+      },
+      "predicted_eta_s_p50": 306.8
+    },
+    "spike": {
+      "seconds": 45,
+      "riders": 4461,
+      "matched_first_try_pct": 16.7,
+      "matched_pct": 46,
+      "gave_up_pct": 54,
+      "eta_from_model_pct": 78.7,
+      "call_ms": {
+        "p50": 1.8,
+        "p95": 40.8,
+        "p99": 156.1
+      },
+      "time_to_match_ms": {
+        "p50": 1131,
+        "p95": 10311.7
+      },
+      "predicted_eta_s_p50": 522
+    },
+    "after": {
+      "seconds": 60,
+      "riders": 1839,
+      "matched_first_try_pct": 81.3,
+      "matched_pct": 96.7,
+      "gave_up_pct": 3.3,
+      "eta_from_model_pct": 100,
+      "call_ms": {
+        "p50": 9.9,
+        "p95": 17.4,
+        "p99": 49
+      },
+      "time_to_match_ms": {
+        "p50": 11,
+        "p95": 5867.7
+      },
+      "predicted_eta_s_p50": 335.7
+    }
+  },
+  "matcher_calls": {
+    "matched_model": 4894,
+    "matched_fallback": 437,
+    "no_driver": 14582,
+    "lost_race": 1509
+  },
+  "http_req_failed_rate": 0,
+  "dropped_iterations": 0
+}

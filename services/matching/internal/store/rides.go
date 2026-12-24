@@ -65,6 +65,13 @@ func (r *Redis) Claim(ctx context.Context, ride Ride) (bool, error) {
 	return n == 1, err
 }
 
+// SetPrediction fills in the ETA of a ride that was claimed before it was known.
+func (r *Redis) SetPrediction(ctx context.Context, ride Ride) error {
+	return r.rdb.HSet(ctx, rideKey(ride.ID),
+		"eta_s", fmtF(ride.ETASeconds), "eta_p90_s", fmtF(ride.ETAP90Seconds), "eta_source", ride.ETASource,
+		"fallback_reason", ride.FallbackReason, "model_version", ride.ModelVersion).Err()
+}
+
 // GetRide reads a ride.
 func (r *Redis) GetRide(ctx context.Context, id string) (*Ride, error) {
 	h, err := r.rdb.HGetAll(ctx, rideKey(id)).Result()
