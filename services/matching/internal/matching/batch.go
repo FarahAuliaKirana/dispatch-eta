@@ -153,11 +153,15 @@ func (s *Service) resolve(ws []*waiter) {
 			n++
 		}
 	}
-	chosen := assignMinCost(cost)
+	assigned := assignMinCost(cost)
+	batchID := newID()
+	busy := make([]bool, len(column)) // columns whose driver got a rider
 	var left []geo.Point
-	for i, j := range chosen {
+	for i, j := range assigned {
 		if j < 0 {
 			left = append(left, ws[i].pickup)
+		} else {
+			busy[j] = true
 		}
 	}
 	s.demand.batchLeft(left, now)
@@ -169,12 +173,12 @@ func (s *Service) resolve(ws []*waiter) {
 			w.done <- answer{err: failed[i]}
 			return
 		}
-		if chosen[i] < 0 {
+		if assigned[i] < 0 {
 			metrics.Matches.WithLabelValues("no_driver").Inc()
 			w.done <- answer{err: ErrNoDriver}
 			return
 		}
-		o := options[i][chosen[i]]
+		o := options[i][assigned[i]]
 		ride := store.Ride{ID: newID(), DriverID: o.cand.DriverID, RiderID: w.riderID, CreatedAt: s.now(),
 			ETASeconds: o.eta.Seconds, ETAP90Seconds: o.eta.P90Seconds, ETASource: o.eta.Source,
 			FallbackReason: o.eta.FallbackReason, ModelVersion: o.eta.ModelVersion, Pickup: w.pickup}
@@ -189,6 +193,17 @@ func (s *Service) resolve(ws []*waiter) {
 			if o.eta.FallbackReason != "" {
 				metrics.ETAFallbacks.WithLabelValues(o.eta.FallbackReason).Inc()
 			}
+			log := make([]considered, len(cands[i]))
+			for k, c := range cands[i] {
+				j, outcome := column[c.DriverID], passed
+				if j == assigned[i] {
+					outcome = chosen
+				} else if busy[j] {
+					outcome = otherRide
+				}
+				log[k] = consider(c, options[i][j].eta.Seconds, outcome)
+			}
+			s.decided(ride.ID, batchID, log)
 			m := s.matched(ride.ID, o.cand, o.eta, len(cands[i]))
 			m.Batched = true
 			w.done <- answer{match: m}

@@ -195,7 +195,7 @@ func (s *Service) assignFrom(ctx context.Context, rideID, riderID string, pickup
 
 	// Another request may claim our first choice between search and claim;
 	// walk down the ranking instead of failing.
-	for _, i := range order {
+	for rank, i := range order {
 		var p90 float64
 		if res.P90Seconds != nil {
 			p90 = res.P90Seconds[i]
@@ -211,6 +211,17 @@ func (s *Service) assignFrom(ctx context.Context, rideID, riderID string, pickup
 		if !ok {
 			continue
 		}
+		log := make([]considered, len(order))
+		for r, k := range order {
+			outcome := passed
+			if r < rank {
+				outcome = taken
+			} else if r == rank {
+				outcome = chosen
+			}
+			log[r] = consider(cands[k], res.Seconds[k], outcome)
+		}
+		s.decided(rideID, "", log)
 		return s.matched(rideID, cands[i], res.At(i), len(cands)), nil
 	}
 	metrics.Matches.WithLabelValues("lost_race").Inc()
@@ -231,6 +242,7 @@ func (s *Service) claimThenEstimate(ctx context.Context, rideID, riderID string,
 		return nil, ErrNoDriver
 	}
 	res := s.eta.Estimate(ctx, pickup, origins)
+	s.decided(ride.ID, "", []considered{consider(c, res.Seconds[0], chosen)})
 	m := s.matched(ride.ID, c, res.At(0), 1)
 	ride.ETASeconds, ride.ETAP90Seconds, ride.ETASource = m.ETASeconds, m.ETAP90Seconds, m.ETASource
 	ride.FallbackReason, ride.ModelVersion = m.FallbackReason, m.ModelVersion
