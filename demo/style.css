@@ -96,6 +96,59 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--blue); ou
 @keyframes spot { to { outline-color: #9dbdff; } }
 
 
+#more { display: flex; gap: 8px; margin-top: 8px; }
+#more button { flex: 1 1 auto; padding: 10px 8px; border-radius: 12px; font-size: 13px; font-weight: 700; white-space: nowrap; background: var(--fill); }
+#more button:hover { background: var(--line); }
+
+#lab { width: 560px; max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 20px 24px 22px; border: 0; border-radius: 22px; color: var(--ink); font-size: 14px; line-height: 1.5; box-shadow: 0 14px 44px rgba(23, 25, 31, .38); }
+#lab::backdrop { background: rgba(23, 25, 31, .45); }
+#lab h2 { margin: 18px 0 0; font-size: 23px; font-weight: 800; letter-spacing: -.02em; line-height: 1.2; }
+#lab h3 { margin: 0; font-size: 14.5px; font-weight: 800; }
+#lab p { margin: 7px 0 0; color: var(--soft); }
+#lab .note { margin-top: 14px; font-size: 12.5px; }
+.tabs { display: flex; gap: 6px; }
+.tabs button { padding: 9px 14px; border-radius: 99px; font-size: 13.5px; font-weight: 700; background: none; }
+.tabs button:hover { background: var(--fill); }
+.tabs [aria-pressed="true"], .tabs [aria-pressed="true"]:hover { background: var(--ink); color: #fff; }
+#labClose { margin-left: auto; padding: 9px 13px; background: var(--fill); }
+#lab .main { margin-top: 10px; padding: 12px 18px; border-radius: 13px; font-size: 14px; font-weight: 700; background: var(--cab); }
+
+#lab fieldset { margin: 16px 0 0; padding: 0; border: 0; }
+#lab legend { padding: 0; font-weight: 700; }
+.seg { display: flex; margin-top: 8px; padding: 4px; border-radius: 13px; background: var(--fill); }
+.seg label { flex: 1; position: relative; text-align: center; cursor: pointer; }
+.seg input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.seg span { display: block; padding: 8px 0; border-radius: 10px; font-weight: 700; }
+.seg :checked + span { background: #fff; box-shadow: 0 1px 4px rgba(23, 25, 31, .2); }
+.seg :focus-visible + span, .check :focus-visible { outline: 3px solid var(--blue); outline-offset: 1px; }
+.check { display: flex; gap: 10px; align-items: center; margin-top: 12px; font-weight: 700; cursor: pointer; }
+.check input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--ink); }
+#payTable { width: 100%; margin-top: 20px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#payTable thead th { padding: 0 0 6px; font-size: 12.5px; font-weight: 600; text-align: right; color: var(--soft); }
+#payTable tbody td { padding-left: 12px !important; }
+#payTable tbody :is(th, td) { padding: 11px 0; border-top: 1px solid var(--line); text-align: right; white-space: nowrap; }
+#payTable tbody th { font-weight: 700; line-height: 1.35; text-align: left; }
+#payTable small { display: block; font-size: 12.5px; font-weight: 500; color: var(--soft); }
+#payTable .was { font-size: 17px; color: var(--soft); }
+#payTable .now { font-size: 23px; font-weight: 800; letter-spacing: -.02em; }
+#payTable .change { width: 82px; font-size: 14.5px; font-weight: 700; color: var(--soft); }
+#payTable .good { color: #16803c; } #payTable .bad { color: #b3301f; }
+#lab #verdict { min-height: 4.5em; margin: 0; padding-top: 12px; border-top: 1px solid var(--line); font-weight: 600; color: var(--ink); }
+
+#lab #ask { margin: 12px 0 6px; font-weight: 800; color: var(--ink); }
+#lineup button, #proofLog li { display: grid; align-items: center; gap: 12px; width: 100%; text-align: left; }
+#lineup button { grid-template-columns: 62px 1fr 74px 146px; padding: 9px 10px; border-radius: 11px; background: none; font-size: 13.5px; }
+#lineup button:not(:disabled):hover { background: var(--fill); }
+#lineup button:disabled { cursor: default; color: var(--ink); }
+#lab .n { text-align: right; font-variant-numeric: tabular-nums; }
+#lab em { font-style: normal; font-size: 12.5px; font-weight: 700; }
+.track i { display: block; height: 8px; border-radius: 4px; background: #c6cad2; }
+#lineup .it { background: #fff4d1; } #lineup .it i, #proofLog .won i { background: var(--cab); }
+#proof { margin-top: 14px; padding: 14px; border-radius: 14px; background: var(--fill); }
+#proofLog { list-style: none; margin: 10px 0 0; padding: 0; font-size: 12.5px; white-space: nowrap; }
+#proofLog li { grid-template-columns: 54px 1fr 36px 92px; height: 24px; color: var(--soft); }
+#proofLog .won { color: var(--ink); font-weight: 800; } #proofLog .skipped { color: var(--red); font-weight: 800; } #proofLog .skipped i { background: var(--red); }
+
 .notice { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); max-width: 400px; padding: 14px 18px; border-radius: 14px; background: var(--red); color: #fff; font-size: 14px; }
 
 .rider { width: 13px; height: 13px; border-radius: 50%; background: var(--blue); border: 2.5px solid #fff; box-shadow: 0 1px 4px rgba(23, 25, 31, .4); }
@@ -111,12 +164,18 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--blue); ou
   #city { top: 10px; left: 10px; right: 10px; width: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 16px; }
   .stats { flex: 1; } .stats b { font-size: 15px; } .stats span { font-size: 11px; }
   #rush { width: auto; margin: 0; padding: 11px 13px; font-size: 13px; }
-  #guide.beside { left: 50%; top: 150px; width: calc(100% - 28px); transform: translateX(-50%); padding: 14px 16px; } #guide.beside::before { display: none; } #guide p { margin-bottom: 10px; }
+  #guide.beside { left: 50%; top: 196px; width: calc(100% - 28px); transform: translateX(-50%); padding: 14px 16px; } #guide.beside::before { display: none; } #guide p { margin-bottom: 10px; }
   #log { display: none; } #scene { width: 100%; margin: 0; } #steps li:not(.now) { display: none; }
   #ride, #city { z-index: 3; } #steps li { grid-template-columns: 1fr; } #steps li::before { display: none; } .stats { flex: 1 1 0; min-width: 0; column-gap: 10px; white-space: nowrap; } .stats span { font-size: 11px; } #rush { padding: 11px; } #legend { display: none; }
   #ride { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 62%; padding: 22px 18px 16px; border-radius: 24px 24px 0 0; }
   #ride::before { content: ""; position: absolute; top: 9px; left: calc(50% - 20px); width: 40px; height: 4px; border-radius: 9px; background: #d3d6dc; }
   .brand h1 { font-size: 14px; } .title { margin-top: 12px; font-size: 23px; }
-  .maplibregl-ctrl-bottom-right { bottom: auto; top: 76px; }
+  .maplibregl-ctrl-bottom-right { bottom: auto; top: 122px; }
+  #more { width: 100%; margin: 0; } #more button { padding: 8px; }
+  #lab { padding: 14px 16px 18px; } #lab h2 { font-size: 20px; } .tabs button { padding: 9px 11px; font-size: 13px; }
+  #payTable thead th { font-size: 12px; } #payTable tbody th { white-space: normal; padding-right: 6px; } #payTable small { font-size: 12px; }
+  #payTable tbody td { padding-left: 9px !important; } #payTable .was { font-size: 14px; } #payTable .now { font-size: 18px; } #payTable .change { width: auto; font-size: 13px; }
+  #lineup button { grid-template-columns: 60px 1fr 70px; gap: 2px 10px; } #lineup em { grid-column: 1 / -1; } #lineup em:empty { display: none; }
+  #proofLog li { grid-template-columns: 52px 1fr 36px 88px; gap: 6px; }
 }
 @media (prefers-reduced-motion: reduce) { .wait::after, .spot, #progress i { animation: none !important; } }

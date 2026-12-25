@@ -12,6 +12,7 @@ const GUIDE = [
   { at: '#reject', press: true, hold: true, needsRide: true, title: 'The driver can refuse', text: 'Press <b>Next</b> to have this driver say no. The service then asks the next cab.', done: () => mine && mine.no.size && mine.cab },
   { at: '#rush', press: true, title: 'More riders than cabs', text: 'Now the hard case: 12 riders, but only 8 cabs. Press <b>Next</b> to start the rush hour.', done: () => rush },
   { at: '#scene', title: 'Watch the steps', text: 'Instead of first come, first served, requests are collected for up to 5 seconds and matched together. This takes about a minute. You can wait for the result or press <b>Next</b>.', done: () => !rush },
+  { at: '#more', title: 'What a whole shift shows', text: 'Some things take longer than a few minutes on a map. Open <b>Driver pay</b> to see which rules help the lowest-paid drivers, and <b>Spot the favourite</b> to find a driver who secretly gets more rides.' },
   { title: 'Now try it yourself', next: 'Explore', text: 'Click any street to be picked up there, then click where you want to go. Your cab picks you up and takes you to the destination. New riders keep appearing every few seconds, like in a real city. The <b>?</b> button brings this guide back.' },
 ];
 let guideAt = -1;

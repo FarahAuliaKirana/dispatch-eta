@@ -716,6 +716,12 @@ A guide walks new visitors through it; the **?** button brings it back.
   page walks through the steps: requests are collected for up to 5 s and matched
   together, and the riders left over get a cab once one is free again. It takes
   about a minute and ends by itself.
+- **Driver pay** lets you change the two rules from
+  [Is it fair to drivers?](#is-it-fair-to-drivers) and shows what the
+  lowest-paid drivers, the average driver and the riders get.
+- **Spot the favourite** shows the order counts of six drivers, one of whom had
+  a secret 15 s head start. After your guess, an order from the log gives them
+  away. Always naming the driver with the most orders is right 27% of the time.
 - **Fallback:** run `docker compose stop eta` and request a ride. The card says
   that the ETA model is down. `docker compose start eta` brings it back.
 
@@ -726,6 +732,13 @@ own in the matching service (`/v1/rooms/{room}/`, up to `DEMO_ROOMS` at a time),
 so visitors never see each other's cabs. A page that has been closed or in the
 background for 30 s makes room for the next visitor. The base map and libraries
 load from the internet.
+
+Driver pay and the favourite only show over whole shifts, so they are not
+played on the map. Their numbers were simulated beforehand, and
+[`tools/build_findings.py`](tools/build_findings.py) collects them in
+`demo/findings.json`. The 1,500 drivers and 8 shifts are those of
+[Can favouritism be detected?](#can-favouritism-be-detected), and the line-ups
+are drawn at random.
 
 The streets are © OpenStreetMap contributors, under the
 [ODbL](https://opendatacommons.org/licenses/odbl/).
@@ -767,6 +780,7 @@ python tools/simulate_dispatch.py --data $D --out docs/simulation.json
 python tools/simulate_fairness.py --data $D --out docs/fairness.json
 python tools/simulate_costs.py    --data $D --out docs/costs.json
 python tools/audit_dispatch.py    --data $D --out docs/audit.json
+python tools/build_findings.py    # for the map demo, about 2 minutes
 ```
 
 ### Retraining
@@ -793,5 +807,5 @@ services/eta/        FastAPI app/, training/, model/ (artifact + metrics), tests
 deploy/              Prometheus scrape config, Grafana datasource + dashboard
 loadtest/            k6 scripts and recorded results
 demo/                map demo: static page, street graph, nginx proxy
-tools/               candidate probe, simulations (dispatch, fairness, costs, audit), log audit, street graph builder
+tools/               candidate probe, simulations (dispatch, fairness, costs, audit), log audit, data for the map demo
 ```

@@ -55,6 +55,10 @@
     <div><b id="mode">Instant</b><span>last match</span></div>
   </div>
   <button id="rush">Simulate rush hour</button>
+  <div id="more">
+    <button data-tab="pay">Driver pay</button>
+    <button data-tab="fav">Spot the favourite</button>
+  </div>
   <div id="scene" hidden>
     <ol id="steps">
       <li>Most cabs go off duty</li>
@@ -78,6 +82,57 @@
   <div><button id="guideNext"></button><button id="guideSkip"></button></div>
 </div>
 
+<dialog id="lab" aria-label="What a whole shift shows">
+  <div class="tabs">
+    <button data-tab="pay">Driver pay</button>
+    <button data-tab="fav">Spot the favourite</button>
+    <button id="labClose" aria-label="Close">✕</button>
+  </div>
+  <p id="labError" hidden>The numbers could not be loaded. Close this window and open it again.</p>
+
+  <section id="pay" hidden>
+    <h2>Can drivers earn more fairly?</h2>
+    <p>Drivers who wait in quiet streets get few rides and earn little. Change two rules and see what happens to their pay.</p>
+    <fieldset>
+      <legend>1. How many drivers without a ride go to a busier area?</legend>
+      <div class="seg">
+        <label><input type="radio" name="move" value="0" checked><span>None</span></label>
+        <label><input type="radio" name="move" value="25"><span>25%</span></label>
+        <label><input type="radio" name="move" value="50"><span>Half</span></label>
+        <label><input type="radio" name="move" value="75"><span>75%</span></label>
+        <label><input type="radio" name="move" value="100"><span>All</span></label>
+      </div>
+    </fieldset>
+    <label class="check"><input type="checkbox" id="fair"><span>2. When several cabs are near, favour drivers who have earned less</span></label>
+    <table id="payTable">
+      <thead><tr><td></td><th scope="col">Today</th><th scope="col">New rules</th><th scope="col">Change</th></tr></thead>
+      <tbody>
+        <tr id="pay-low"><th scope="row">Low-paid driver<small>per hour, 10th lowest of 100</small></th><td class="was"></td><td class="now"></td><td class="change"></td></tr>
+        <tr id="pay-mean"><th scope="row">Average driver<small>per hour</small></th><td class="was"></td><td class="now"></td><td class="change"></td></tr>
+        <tr id="pay-wait"><th scope="row">Rider’s wait<small>minutes, on average</small></th><td class="was"></td><td class="now"></td><td class="change"></td></tr>
+      </tbody>
+    </table>
+    <p id="verdict" aria-live="polite"></p>
+    <button id="ourPick" class="main">Show our pick</button>
+    <p class="note"><b>Where do the numbers come from?</b> A simulation, not real drivers: 2,200 virtual cabs serve real New York taxi trips from 2015, between 16:00 and 21:00. Pay is the estimated fare minus 20% commission and $0.575 a mile for the car. The running service uses neither rule yet.</p>
+  </section>
+
+  <section id="fav" hidden>
+    <h2>One of these drivers is favoured</h2>
+    <p>When a rider asks, the service should send the cab that gets there first. A cheating version pretends that one of these six drivers is always 15 seconds closer, so they get rides that belong to others. Can you tell who, just from how many orders they got?</p>
+    <p id="ask" aria-live="polite"></p>
+    <div id="lineup"></div>
+    <div id="proof" hidden>
+      <h3>What gives it away: one order from the log</h3>
+      <p id="proofText"></p>
+      <ol id="proofLog" aria-label="Free cabs for this order, by predicted pickup time"></ol>
+      <p id="odds"></p>
+      <button id="nextRound" class="main">Try six other drivers</button>
+    </div>
+    <p class="note"><b>Where do the numbers come from?</b> A simulation of 8 shifts with 1,500 virtual drivers, 75 of them favoured. The six are drawn at random. The real service here favours nobody and logs every cab it considered, so anyone with the log can check.</p>
+  </section>
+</dialog>
+
 <div id="down" class="notice" hidden>The matching service is not answering. Start it with <code>docker compose up -d</code>, this page reconnects by itself.</div>
 <div id="full" class="notice" hidden>The demo is full right now. It continues here by itself as soon as another visitor leaves.</div>
 
@@ -87,5 +142,6 @@
 <script src="cars.js"></script>
 <script src="guide.js"></script>
 <script src="app.js"></script>
+<script src="findings.js"></script>
 </body>
 </html>
