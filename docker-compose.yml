@@ -36,6 +36,8 @@ services:
       DRIVER_MAX_AGE: "30s"
       # how long riders wait to be matched together while drivers are scarce; 0s = never
       BATCH_WINDOW: "${BATCH_WINDOW:-5s}"
+      # separate cities for this many open pages of the map demo; 0 = off
+      DEMO_ROOMS: "${DEMO_ROOMS:-10}"
     ports: ["8080:8080"]
     depends_on:
       redis: { condition: service_healthy }

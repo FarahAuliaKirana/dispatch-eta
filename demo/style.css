@@ -95,11 +95,8 @@ button:focus-visible, summary:focus-visible { outline: 3px solid var(--blue); ou
 .spot { outline: 3px solid var(--blue) !important; outline-offset: 2px; animation: spot 1.2s ease-in-out infinite alternate; }
 @keyframes spot { to { outline-color: #9dbdff; } }
 
-.paused { display: grid; place-items: center; } .paused main { max-width: 420px; padding: 24px; }
-.paused .checker { display: block; } .paused h1 { margin: 16px 0 8px; font-size: 26px; letter-spacing: -.025em; } .paused p { margin: 0 0 20px; line-height: 1.5; color: var(--soft); }
-.paused a { display: inline-block; padding: 13px 18px; border-radius: 13px; background: var(--ink); color: #fff; font-weight: 700; text-decoration: none; }
 
-#down { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); max-width: 400px; padding: 14px 18px; border-radius: 14px; background: var(--red); color: #fff; font-size: 14px; }
+.notice { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); max-width: 400px; padding: 14px 18px; border-radius: 14px; background: var(--red); color: #fff; font-size: 14px; }
 
 .rider { width: 13px; height: 13px; border-radius: 50%; background: var(--blue); border: 2.5px solid #fff; box-shadow: 0 1px 4px rgba(23, 25, 31, .4); }
 .rider.wait::after { content: ""; position: absolute; inset: -9px; border-radius: 50%; background: var(--blue); opacity: 0; animation: wait 1.5s ease-out infinite; }

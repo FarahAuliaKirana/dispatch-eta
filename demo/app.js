@@ -8,15 +8,10 @@ const TIMES_SQUARE = { lat: 40.758, lon: -73.9855 };
 const $ = (id) => document.getElementById(id);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const mmss = (s) => `${Math.floor(Math.round(s) / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`;
-// Starts with the time, so of two open pages the newer one has the larger id.
-const session = Date.now().toString(36) + Math.random().toString(36).slice(2, 5).padEnd(3, '0');
-
-// All pages share one matching service. Two at once would hand each other's
-// riders cabs that neither can show, so the older page gives way.
-const giveWay = () => location.replace('paused.html');
-const tabs = new BroadcastChannel('dispatch-eta');
-tabs.onmessage = (e) => { if (e.data > session) giveWay(); };
-tabs.postMessage(session);
+// Every page has a city of its own in the service, so visitors never get each
+// other's cabs.
+if (location.hostname !== 'localhost') $('down').textContent = 'The service is not answering right now. This page reconnects by itself.';
+const room = Date.now().toString(36) + Math.random().toString(36).slice(2, 8).padEnd(6, '0');
 
 // A ride request can stay open for 5 s, and browsers allow 6 connections per
 // host. Waiting riders would block each other and the cabs' pings, so on
@@ -26,10 +21,11 @@ const rideHost = () => (location.hostname === 'localhost' ? `//r${turn++ % 6}.lo
 
 async function api(path, body, method = 'POST') {
   // no JSON content type: it would cost a CORS preflight on the other hosts
-  const res = await fetch(`${path === 'rides' ? rideHost() : ''}api/v1/${path}`, method === 'GET' ? {} : {
+  const res = await fetch(`${path === 'rides' ? rideHost() : ''}api/v1/rooms/${room}/${path}`, method === 'GET' ? {} : {
     method, body: JSON.stringify(body || {}),
   });
   $('down').hidden = res.status < 500;
+  $('full').hidden = res.status !== 429;
   return { status: res.status, body: res.status === 204 ? null : await res.json().catch(() => null) };
 }
 const call = (...a) => api(...a).catch(() => { $('down').hidden = false; return { status: 0, body: null }; });
@@ -57,15 +53,18 @@ function freeSpot() {
 
 function addCab() {
   let name = medallion();
-  while (cabs.has(`${session}-${name}`)) name = medallion();
-  const c = { id: `${session}-${name}`, name, busy: false, off: false };
+  while (cabs.has(name)) name = medallion();
+  const c = { id: name, name, busy: false, off: false };
   spawn(c, freeSpot());
   cabs.set(c.id, c);
 }
 
-function ping(c) {
-  c.sent = { lat: c.lat, lon: c.lon }; // where the matcher believes this cab is
-  return call(`drivers/${c.id}/location`, { ...c.sent, available: !c.off && !document.hidden });
+// Real drivers each report for themselves; one request for all cabs of the page
+// keeps the demo light enough for a small server.
+const report = (cs, on) => cs.map((c) => ({ id: c.id, at: c.sent, available: on && !c.off }));
+function ping(...cs) {
+  for (const c of cs) c.sent = { lat: c.lat, lon: c.lon }; // where the matcher believes this cab is
+  return call('drivers', report(cs, !document.hidden));
 }
 
 const tone = (c) => (mine && mine.cab === c ? 'mine' : c.busy ? 'busy' : c.off ? 'off' : 'free');
@@ -81,29 +80,12 @@ function addRider(at, you) {
   const node = nearestNode(at), p = { lat: nodes[node].lat, lon: nodes[node].lon }, el = document.createElement('div');
   el.className = you ? 'pin' : 'rider wait';
   if (you) { el.innerHTML = PIN('#17191f', '#ffc61a'); el.firstChild.textContent = 'Pickup'; }
-  const r = { name: `${session}-r${Math.random().toString(36).slice(2, 8)}`, you, p, node, el, waiting: !you, over: false, no: new Set() };
+  const r = { name: `r${Math.random().toString(36).slice(2, 8)}`, you, p, node, el, waiting: !you, over: false, no: new Set() };
   r.marker = new maplibregl.Marker({ element: el, anchor: you ? 'bottom' : 'center' }).setLngLat([p.lon, p.lat]).addTo(map);
   riders.add(r);
   return r;
 }
 function removeRider(r) { r.over = true; r.waiting = false; r.marker.remove(); if (r.flag) r.flag.remove(); riders.delete(r); }
-
-// An assigned driver can belong to a page that was just closed. Nobody drives
-// that cab, so it says no, and the matcher finds the next one. If its page is
-// newer than this one (say, in another browser), this one gives way.
-async function cabFor(ride) {
-  for (let i = 0; i < 20; i++) {
-    if (!ride.driver_id) return null;
-    if (cabs.has(ride.driver_id)) return cabs.get(ride.driver_id);
-    const owner = ride.driver_id.split('-')[0];
-    if (owner.length === session.length && owner > session) { giveWay(); return null; }
-    await call(`rides/${ride.ride_id}/reject`, { driver_id: ride.driver_id });
-    const now = await call(`rides/${ride.ride_id}`, null, 'GET');
-    if (now.status !== 200) return null;
-    Object.assign(ride, { driver_id: undefined }, now.body);
-  }
-  return null;
-}
 
 // Asks until a cab is found, the rider gives up, or cancels.
 async function request(r) {
@@ -113,7 +95,7 @@ async function request(r) {
     r.seen = freeNow();
     const res = await call('rides', { rider_id: r.name, pickup: r.p, ...(r.to && { dropoff: r.to.p }) });
     if (res.status === 201) {
-      const cab = await cabFor(res.body);
+      const cab = cabs.get(res.body.driver_id);
       if (cab) {
         if (r.over) { call(`rides/${res.body.ride_id}/cancel`); return null; }
         $('mode').textContent = res.body.batched ? '5 s batch' : 'Instant'; // as the service reports it
@@ -357,7 +339,7 @@ async function rejectMine() {
   r.no.add(old);
   r.cab = null;
   await release(old);
-  const cab = await cabFor(now.body);
+  const cab = cabs.get(now.body.driver_id);
   if (mine !== r) return;
   log(`${old.name} said no${cab ? `, ${cab.name} takes it` : ''}`, 'you');
   if (!cab) {
@@ -531,14 +513,14 @@ async function start() {
   }
   for (let i = 0; i < CABS; i++) addCab();
   map.addLayer(carLayer(CABS, () => [...cabs.values()].map((c) => ({ ...c.draw, angle: c.angle, tone: tone(c) }))));
-  await Promise.all([...cabs.values()].map(ping));
-  for (const c of cabs.values()) setTimeout(() => setInterval(() => { if (!c.off && !document.hidden) ping(c); }, PING_MS), Math.random() * PING_MS);
+  await ping(...cabs.values());
+  setInterval(() => { if (!document.hidden) ping(...[...cabs.values()].filter((c) => !c.off)); }, PING_MS);
   setInterval(() => { if (!document.hidden && !rush && !holding() && riders.size < 40) cityRider(); }, CITY_RIDER_MS);
   // A page in the background stands still, so its cabs are not on offer.
-  document.addEventListener('visibilitychange', () => { for (const c of cabs.values()) ping(c); });
+  document.addEventListener('visibilitychange', () => ping(...cabs.values()));
   // Cabs of a closed page would stay matchable for 30 s and crowd out real ones.
   window.addEventListener('pagehide', () => {
-    for (const c of cabs.values()) navigator.sendBeacon(`api/v1/drivers/${c.id}/location`, JSON.stringify({ lat: c.lat, lon: c.lon, available: false }));
+    navigator.sendBeacon(`api/v1/rooms/${room}/drivers`, JSON.stringify(report([...cabs.values()], false)));
   });
   window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
   map.on('click', (e) => choose({ lat: e.lngLat.lat, lon: e.lngLat.lng }));

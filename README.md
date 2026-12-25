@@ -717,9 +717,11 @@ A guide walks new visitors through it; the **?** button brings it back.
 
 Cabs drive about 5x faster than real ones, so the times on the card are
 predictions and not the seconds you wait. The demo never reports arrivals, so
-it does not affect the online ETA metrics. Only the newest open page runs,
-because all pages share one matching service. The base map and libraries load
-from the internet.
+it does not affect the online ETA metrics. Every open page gets a city of its
+own in the matching service (`/v1/rooms/{room}/`, up to `DEMO_ROOMS` at a time),
+so visitors never see each other's cabs. A page that has been closed or in the
+background for 30 s makes room for the next visitor. The base map and libraries
+load from the internet.
 
 The streets are © OpenStreetMap contributors, under the
 [ODbL](https://opendatacommons.org/licenses/odbl/).

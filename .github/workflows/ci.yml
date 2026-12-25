@@ -71,6 +71,9 @@ jobs:
           # the map demo serves its page and reaches both services
           curl -fsS localhost:8088/ | grep -q traffic.js
           curl -fsS localhost:8088/api/healthz
+          room=localhost:8088/api/v1/rooms/cismoketest
+          curl -fsS -X POST $room/drivers -d '[{"id":"cab","at":{"lat":40.758,"lon":-73.985},"available":true}]'
+          curl -fsS -X POST $room/rides -d '{"rider_id":"ci","pickup":{"lat":40.758,"lon":-73.9855}}' | grep -q '"driver_id":"cab"'
           curl -fsS -X POST localhost:8088/eta/batch -H 'Content-Type: application/json' \
             -d '{"pickup":{"lat":40.758,"lon":-73.9855},"candidates":[{"id":"a","lat":40.76,"lon":-73.98}]}' | grep -q eta_seconds
           docker compose stop eta
