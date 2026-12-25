@@ -42,13 +42,24 @@ the matches and the predicted times come from the running services.*
    4,046. At the same load the final version has 1 fallback in 12,001 rides,
    and with the model switched off every ride is still matched.
    [Details](#load-tests-k6)
+6. **Drivers earn little mostly because of where they wait.** In the simulation
+   with plenty of drivers, sending half of the idle ones to busy areas and
+   slightly favouring those who earned less raised the pay below which the
+   lowest-earning 10% fall from $3.24 to $8.33 an hour after all costs, and cut
+   the riders' wait by 44%. Sending all of them made the average driver worse
+   off. [Details](#is-it-fair-to-drivers)
+7. **Hidden favouritism can be proven, but only from the right log.** I secretly
+   gave 5% of the simulated drivers a head start and tried to find them. Order
+   counts did not show a 15 s head start in any of the three fleets. A log of the
+   candidates and their predicted pickup times exposed all of these drivers
+   within 8 shifts and nobody else, as long as the log itself is honest.
+   [Details](#can-favouritism-be-detected)
 
 These are results from one laptop, simulated drivers and New York taxi trips
 from 2015, not from a live service. What that leaves out is under
 [Limitations](#limitations). The numbers are recorded in
 [`services/eta/model/`](services/eta/model/),
-[`docs/simulation.json`](docs/simulation.json) and
-[`loadtest/results/`](loadtest/results/), except for the ties in the first
+[`docs/`](docs/) and [`loadtest/results/`](loadtest/results/), except for the ties in the first
 finding, which [`tools/probe_candidates.py`](tools/probe_candidates.py)
 measured without saving them.
 
@@ -319,6 +330,103 @@ order under greedy (the real service serves whoever retries first), riders
 stay in the queue instead of getting a `404` and asking again, and the
 three fleet sizes were picked to show the three regimes, not taken from data.
 
+### Is it fair to drivers?
+
+The simulations in this section and the next one test ideas. None of this is in
+the service yet.
+
+[`tools/simulate_fairness.py`](tools/simulate_fairness.py) and
+[`tools/simulate_costs.py`](tools/simulate_costs.py) replay a longer shift,
+16:00 to 21:00, and add up what each driver earns. Two changes to the service's
+rule are compared, over 8 draws:
+
+- **Moving:** a driver who has been idle for 10 minutes goes to where a random
+  recent rider asked. Only a share of the drivers is willing to.
+- **Fair rule:** among a rider's 8 nearest drivers, one who earned less than the
+  average so far is preferred. Each dollar of difference counts as 5 s of pickup
+  time.
+
+With plenty of drivers (2,200), after 20% commission and $0.575 a mile for the
+car. "Lowest 10%" is the hourly pay that 10% of the drivers stay below:
+
+| Willing to move | Fair rule | Lowest 10% | Average pay | Mean wait of riders |
+|---:|---|---:|---:|---:|
+| 0% (the service) | no | $3.24 | $12.97 | 224 s |
+| 0% | yes | $5.02 | $12.98 | 222 s |
+| 25% | no | $4.32 | $12.95 | 161 s |
+| 50% | no | $5.88 | $12.79 | 116 s |
+| **50%** | **yes** | **$8.33** | **$12.78** | **125 s** |
+| 75% | no | $6.62 | $12.49 | 95 s |
+| 100% | no | $6.74 | $12.18 | 90 s |
+| 100% | yes | $8.71 | $12.16 | 106 s |
+
+- **Half of the drivers is enough.** Beyond that the lowest-paid gain little,
+  while the average driver pays for the extra miles.
+- **Past that point, staying put pays better.** Without the fair rule, drivers
+  who move earn $12.90 and those who stay $12.69 when half of them move. At 75%
+  it is $12.15 against $13.52. Sending the same tip to every idle driver would
+  punish those who follow it.
+- **The cost per mile decides.** Before commission, moving everybody lowers
+  average pay once a mile costs more than $0.35. With half of them the limit is
+  $0.53. Fuel alone is about $0.10.
+- **With fewer drivers there is little to fix.** The fair rule changes almost
+  nothing when they are scarce, because everybody is busy.
+
+Pay is an estimate from the 2015 New York meter, because the trip data here has
+no fares. Costs and commission are assumptions, and who is willing to move is
+drawn at random, while real drivers would decide for themselves. All fleets,
+costs and intervals are in [`docs/fairness.json`](docs/fairness.json) and
+[`docs/costs.json`](docs/costs.json).
+
+### Can favouritism be detected?
+
+[`tools/audit_dispatch.py`](tools/audit_dispatch.py) secretly gives 5% of the
+drivers a head start of a few seconds whenever drivers are compared, and then
+tries to find them. The simulation knows who they are, so false accusations can
+be counted too. Idle drivers move here, as above. The auditors differ in what
+they can see:
+
+- **Order counts:** accuses drivers with significantly more orders than average.
+- **Distances:** sees the candidates of every order and how far away they were,
+  learns how distance decides, and accuses drivers who win more often than that.
+- **Full log:** also sees the predicted pickup times. Under the service's rule
+  the chosen driver is never slower than a candidate who was left without a ride
+  in the same round, in batches too. One order that breaks this is proof.
+
+Favoured drivers found after 8 shifts, with the innocent drivers accused in
+brackets:
+
+| Fleet | Head start | Extra orders | Order counts | Distances | Full log |
+|---|---:|---:|---:|---:|---:|
+| scarce (1,200) | none | −3% | (0) | (0) | (0) |
+| | 15 s | 0% | 0% (0) | 2% (0) | 100% (0) |
+| | 60 s | +3% | 0% (0) | 97% (0) | 100% (0) |
+| balanced (1,500) | none | −1% | (0) | (0) | (0) |
+| | 15 s | +4% | 0% (0) | 60% (3) | 100% (0) |
+| | 60 s | +9% | 0% (0) | 100% (0) | 100% (0) |
+| ample (2,200) | none | +2% | (0) | (0) | (0) |
+| | 5 s | +10% | 0% (0) | 29% (0) | 100% (0) |
+| | 15 s | +24% | 0% (0) | 100% (1) | 100% (0) |
+| | 60 s | +61% | 93% (1) | 100% (0) | 100% (0) |
+
+- **A small head start is worth a lot when drivers are plentiful,** and almost
+  nothing when they are scarce, because then everybody gets rides.
+- **A quiet shift is not evidence of cheating.** With no head start and plenty of
+  drivers, the quietest 10% get 42% fewer orders than average in one shift. They
+  are considered 31% less often per free hour, but win nearly as often as their
+  distance predicts (94%).
+- **The full log has to be honest.** If the head start is already subtracted from
+  the logged pickup times, this check finds nobody. The distance check does not
+  use those times and still works.
+- **The first version accused innocent drivers.** It used a normal approximation
+  and named 3.5 drivers per scarce shift with no head start, all of them hardly
+  ever compared with anyone. The chance is now computed exactly, and it names
+  none.
+
+This shows that the method works on one kind of favouritism in a simulation. It
+says nothing about any real platform. All head starts and the results for single
+shifts are in [`docs/audit.json`](docs/audit.json).
+
 ### Load tests (k6)
 
 [`loadtest/dispatch.js`](loadtest/dispatch.js) runs two open-model scenarios
@@ -503,6 +611,9 @@ for 5 seconds. Three changes fixed it:
   a new key.
 - **Rejections are not learnt from.** The ranking ignores how often a driver
   says no, and there is no penalty for it.
+- **The service cannot be audited yet.** It does not record the candidates of a
+  ride and their ETAs, which the [favouritism check](#can-favouritism-be-detected)
+  needs.
 - **Idempotency is opt-in and per rider.** Clients that do not send
   `Idempotency-Key` can still double-book on a retry.
 - **Single-machine load test.** The load generator shares the CPU with the
@@ -598,12 +709,26 @@ cd services/eta && pip install -r requirements-dev.txt && pytest
 | `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first; a single candidate is claimed before the model is asked, and the loser spends no model call; the batch assignment is optimal (checked against brute force) and forms only under scarcity; a rider who hangs up gets no driver |
 | `internal/store` (real Redis) | radius and ordering; offline drivers excluded; stale drivers skipped and evicted; 32 concurrent claims on one driver produce exactly one winner |
 | `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver; cancel and reject, their retries, and a cancel racing a rejection never leave a driver blocked; a batch uses every free driver exactly once, with the model up or down |
-| `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; greedy and batch assignment in the simulation; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
+| `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; greedy and batch assignment in the simulation; the fair rule, driving costs and the favouritism check; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs gofmt, vet
 and the Go tests with `-race` against a Redis service container, then pytest,
 then builds the compose stack and checks a real ride on both the model path
 and the fallback path (with the ETA container stopped).
+
+### Simulations
+
+These need the March 2015 trips from [Retraining](#retraining) and the packages
+in `services/eta/training/requirements.txt`. They run for 20 to 40 minutes on the
+laptop above.
+
+```bash
+D=data/raw/nyc2015/2015-03.csv
+python tools/simulate_dispatch.py --data $D --out docs/simulation.json
+python tools/simulate_fairness.py --data $D --out docs/fairness.json
+python tools/simulate_costs.py    --data $D --out docs/costs.json
+python tools/audit_dispatch.py    --data $D --out docs/audit.json
+```
 
 ### Retraining
 
@@ -629,5 +754,5 @@ services/eta/        FastAPI app/, training/, model/ (artifact + metrics), tests
 deploy/              Prometheus scrape config, Grafana datasource + dashboard
 loadtest/            k6 scripts and recorded results
 demo/                map demo: static page, street graph, nginx proxy
-tools/               candidate probe, dispatch simulation, street graph builder
+tools/               candidate probe, simulations (dispatch, fairness, costs, audit), street graph builder
 ```
