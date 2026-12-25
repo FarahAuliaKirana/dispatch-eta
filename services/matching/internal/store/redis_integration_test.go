@@ -117,7 +117,7 @@ func TestRideLifecycle(t *testing.T) {
 	if !ok {
 		t.Fatal("claim failed")
 	}
-	if n, _ := s.rdb.Exists(ctx, driverRideKey("d1")).Result(); n != 1 {
+	if n, _ := s.rdb.Exists(ctx, s.driverRideKey("d1")).Result(); n != 1 {
 		t.Fatal("driver should be marked busy")
 	}
 
@@ -134,7 +134,7 @@ func TestRideLifecycle(t *testing.T) {
 	dropoff := geo.Point{Lat: 40.7359, Lon: -73.9911}
 	must(t, s.Complete(ctx, "r1", dropoff))
 	must(t, s.Complete(ctx, "r1", dropoff)) // idempotent
-	if n, _ := s.rdb.Exists(ctx, driverRideKey("d1")).Result(); n != 0 {
+	if n, _ := s.rdb.Exists(ctx, s.driverRideKey("d1")).Result(); n != 0 {
 		t.Fatal("driver should be free after completion")
 	}
 	got, err := s.Nearby(ctx, dropoff, 1, 8, time.Minute)

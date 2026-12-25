@@ -59,13 +59,14 @@ type Trip struct {
 	ETASource     string
 }
 
-func rideKey(id string) string       { return "ride:" + id }
-func rejectedKey(id string) string   { return "ride:" + id + ":rejected" }
-func driverRideKey(id string) string { return "driver:" + id + ":ride" }
-func ms(t time.Time) string          { return strconv.FormatInt(t.UnixMilli(), 10) }
-func fromMs(s string) time.Time      { n, _ := strconv.ParseInt(s, 10, 64); return time.UnixMilli(n) }
-func f64(s string) float64           { v, _ := strconv.ParseFloat(s, 64); return v }
-func fmtF(v float64) string          { return strconv.FormatFloat(v, 'f', -1, 64) }
+func (r *Redis) rideKey(id string) string       { return r.prefix + "ride:" + id }
+func (r *Redis) rejectedKey(id string) string   { return r.prefix + "ride:" + id + ":rejected" }
+func (r *Redis) driverRideKey(id string) string { return r.prefix + "driver:" + id + ":ride" }
+
+func ms(t time.Time) string     { return strconv.FormatInt(t.UnixMilli(), 10) }
+func fromMs(s string) time.Time { n, _ := strconv.ParseInt(s, 10, 64); return time.UnixMilli(n) }
+func f64(s string) float64      { v, _ := strconv.ParseFloat(s, 64); return v }
+func fmtF(v float64) string     { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 // claimScript removes the driver from the available set and, only if that
 // succeeded, marks the driver busy and writes the ride, all in one atomic step.
@@ -93,7 +94,7 @@ func (r *Redis) Claim(ctx context.Context, ride Ride) (bool, error) {
 		"created_ms", ms(ride.CreatedAt), "eta_s", fmtF(ride.ETASeconds), "eta_p90_s", fmtF(ride.ETAP90Seconds),
 		"eta_source", ride.ETASource, "fallback_reason", ride.FallbackReason, "model_version", ride.ModelVersion,
 		"pickup_lat", fmtF(ride.Pickup.Lat), "pickup_lon", fmtF(ride.Pickup.Lon)}
-	n, err := claimScript.Run(ctx, r.rdb, []string{keyAvailable, driverRideKey(ride.DriverID), rideKey(ride.ID)}, args...).Int()
+	n, err := claimScript.Run(ctx, r.rdb, []string{r.prefix + keyAvailable, r.driverRideKey(ride.DriverID), r.rideKey(ride.ID)}, args...).Int()
 	if err == nil && n == -1 {
 		err = ErrRideState
 	}
@@ -108,20 +109,20 @@ return 1`)
 
 // SetPrediction fills in the ETA of a ride that was claimed before it was known.
 func (r *Redis) SetPrediction(ctx context.Context, ride Ride) error {
-	return predictionScript.Run(ctx, r.rdb, []string{rideKey(ride.ID)}, ride.DriverID,
+	return predictionScript.Run(ctx, r.rdb, []string{r.rideKey(ride.ID)}, ride.DriverID,
 		"eta_s", fmtF(ride.ETASeconds), "eta_p90_s", fmtF(ride.ETAP90Seconds), "eta_source", ride.ETASource,
 		"fallback_reason", ride.FallbackReason, "model_version", ride.ModelVersion).Err()
 }
 
 // SetTrip stores the destination of a ride that was just assigned.
 func (r *Redis) SetTrip(ctx context.Context, id string, t Trip) error {
-	return r.rdb.HSet(ctx, rideKey(id), "dropoff_lat", fmtF(t.Dropoff.Lat), "dropoff_lon", fmtF(t.Dropoff.Lon),
+	return r.rdb.HSet(ctx, r.rideKey(id), "dropoff_lat", fmtF(t.Dropoff.Lat), "dropoff_lon", fmtF(t.Dropoff.Lon),
 		"trip_eta_s", fmtF(t.ETASeconds), "trip_eta_p90_s", fmtF(t.ETAP90Seconds), "trip_eta_source", t.ETASource).Err()
 }
 
 // GetRide reads a ride.
 func (r *Redis) GetRide(ctx context.Context, id string) (*Ride, error) {
-	h, err := r.rdb.HGetAll(ctx, rideKey(id)).Result()
+	h, err := r.rdb.HGetAll(ctx, r.rideKey(id)).Result()
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +156,7 @@ return 1`)
 // ride was already past "assigned" (a retried call), so the caller can avoid
 // counting the same outcome twice.
 func (r *Redis) MarkArrived(ctx context.Context, id string, at time.Time) (ride *Ride, first bool, err error) {
-	n, err := arrivedScript.Run(ctx, r.rdb, []string{rideKey(id)}, ms(at)).Int()
+	n, err := arrivedScript.Run(ctx, r.rdb, []string{r.rideKey(id)}, ms(at)).Int()
 	if err != nil {
 		return nil, false, err
 	}
@@ -170,10 +171,12 @@ func (r *Redis) MarkArrived(ctx context.Context, id string, at time.Time) (ride 
 }
 
 // releaseLua frees the driver of a ride, unless the driver has moved on to
-// another ride.
+// another ride. KEYS[1] is the ride's key, and whatever stands before "ride:<id>"
+// in it is the prefix of the room.
 const releaseLua = `
 local function release(driver, ride)
-  local key = 'driver:' .. driver .. ':ride'
+  local prefix = string.sub(KEYS[1], 1, -string.len(ride) - 6)
+  local key = prefix .. 'driver:' .. driver .. ':ride'
   if redis.call('GET', key) == ride then redis.call('DEL', key) end
 end
 `
@@ -193,7 +196,7 @@ return 1`)
 // Complete ends the ride and makes the driver available at the drop-off point.
 // Completing twice is a no-op.
 func (r *Redis) Complete(ctx context.Context, id string, dropoff geo.Point) error {
-	n, err := completeScript.Run(ctx, r.rdb, []string{rideKey(id), keyAvailable, keySeen},
+	n, err := completeScript.Run(ctx, r.rdb, []string{r.rideKey(id), r.prefix + keyAvailable, r.prefix + keySeen},
 		fmtF(dropoff.Lon), fmtF(dropoff.Lat), r.now().Unix(), id).Int()
 	switch {
 	case err != nil:
@@ -222,7 +225,7 @@ return status`)
 // Cancel ends a ride before the trip and frees its driver. It returns the state
 // the ride was in; StatusCancelled means a repeated call that changed nothing.
 func (r *Redis) Cancel(ctx context.Context, id string) (was string, err error) {
-	was, err = cancelScript.Run(ctx, r.rdb, []string{rideKey(id)}, id).Text()
+	was, err = cancelScript.Run(ctx, r.rdb, []string{r.rideKey(id)}, id).Text()
 	switch {
 	case err != nil:
 		return "", err
@@ -251,7 +254,7 @@ return 1`)
 // false when this driver had already rejected it. rejected lists every driver
 // who turned this ride down.
 func (r *Redis) Reject(ctx context.Context, id, driverID string) (ride *Ride, rejected []string, first bool, err error) {
-	n, err := rejectScript.Run(ctx, r.rdb, []string{rideKey(id), rejectedKey(id)},
+	n, err := rejectScript.Run(ctx, r.rdb, []string{r.rideKey(id), r.rejectedKey(id)},
 		driverID, id, int(RideTTL.Seconds())).Int()
 	switch {
 	case err != nil:
@@ -261,7 +264,7 @@ func (r *Redis) Reject(ctx context.Context, id, driverID string) (ride *Ride, re
 	case n == -2:
 		return nil, nil, false, ErrRideState
 	}
-	if rejected, err = r.rdb.SMembers(ctx, rejectedKey(id)).Result(); err != nil {
+	if rejected, err = r.rdb.SMembers(ctx, r.rejectedKey(id)).Result(); err != nil {
 		return nil, nil, false, err
 	}
 	ride, err = r.GetRide(ctx, id)
@@ -275,5 +278,5 @@ return 1`)
 
 // MarkNoDriver gives up on a ride that is still searching.
 func (r *Redis) MarkNoDriver(ctx context.Context, id string) error {
-	return noDriverScript.Run(ctx, r.rdb, []string{rideKey(id)}).Err()
+	return noDriverScript.Run(ctx, r.rdb, []string{r.rideKey(id)}).Err()
 }

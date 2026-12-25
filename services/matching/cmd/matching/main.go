@@ -18,6 +18,7 @@ import (
 	"dispatch-eta/matching/internal/api"
 	"dispatch-eta/matching/internal/eta"
 	"dispatch-eta/matching/internal/matching"
+	"dispatch-eta/matching/internal/rooms"
 	"dispatch-eta/matching/internal/store"
 )
 
@@ -41,16 +42,26 @@ func main() {
 		BreakerCooldown:     envDuration("BREAKER_COOLDOWN", 2*time.Second),
 	}, log)
 
-	svc := matching.NewService(drivers, estimator, matching.Config{
+	cfg := matching.Config{
 		RadiusKm:     envFloat("SEARCH_RADIUS_KM", 5),
 		Candidates:   envInt("CANDIDATES", 8),
 		DriverMaxAge: envDuration("DRIVER_MAX_AGE", 30*time.Second),
 		BatchWindow:  envDuration("BATCH_WINDOW", 5*time.Second),
-	}, log)
+	}
+	city := func(s *store.Redis) *api.Server {
+		return api.New(s, matching.NewService(s, estimator, cfg, log), s, log)
+	}
+	handler := city(drivers).Handler()
+	if n := envInt("DEMO_ROOMS", 0); n > 0 { // the map demo gives every visitor a city of their own
+		handler = rooms.New(n, handler, func(id string) rooms.Room {
+			s := drivers.Room(id)
+			return rooms.Room{Handler: city(s).Handler(), Drivers: s, Close: func() { _ = s.Clear(context.Background()) }}
+		})
+	}
 
 	srv := &http.Server{
 		Addr:              ":" + env("PORT", "8080"),
-		Handler:           api.New(drivers, svc, drivers, log).Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
