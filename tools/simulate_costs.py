@@ -35,7 +35,7 @@ from simulate_fairness import FIRST_HOUR, HOURS, KM_PER_MILE, MOVE_AFTER_S, SCOR
 COST_PER_MILE = {"fuel": 0.10, "car": 0.575}
 COMMISSIONS = [0.0, 0.1, 0.2]
 # (share of drivers willing to move, seconds per dollar of the fair rule); the first one is the baseline
-RULES = [(0, 0), (25, 0), (50, 0), (75, 0), (100, 0), (0, 5), (50, 5), (100, 5)]
+RULES = [(0, 0), (25, 0), (50, 0), (75, 0), (100, 0), (0, 5), (25, 5), (50, 5), (75, 5), (100, 5)]
 
 
 def willing(drivers: int, share_pct: int, seed: int) -> np.ndarray:

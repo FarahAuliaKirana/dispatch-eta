@@ -355,14 +355,18 @@ car. "Lowest 10%" is the hourly pay that 10% of the drivers stay below:
 | 0% (the service) | no | $3.24 | $12.97 | 224 s |
 | 0% | yes | $5.02 | $12.98 | 222 s |
 | 25% | no | $4.32 | $12.95 | 161 s |
+| 25% | yes | $6.62 | $12.96 | 161 s |
 | 50% | no | $5.88 | $12.79 | 116 s |
 | **50%** | **yes** | **$8.33** | **$12.78** | **125 s** |
 | 75% | no | $6.62 | $12.49 | 95 s |
+| 75% | yes | $8.86 | $12.49 | 109 s |
 | 100% | no | $6.74 | $12.18 | 90 s |
 | 100% | yes | $8.71 | $12.16 | 106 s |
 
-- **Half of the drivers is enough.** Beyond that the lowest-paid gain little,
-  while the average driver pays for the extra miles.
+- **Half of the drivers is our pick, not the only answer.** With the fair rule,
+  going from 25% to 50% adds $1.71 for the lowest-paid and costs the average
+  driver $0.18. Going on to 75% adds only $0.53 and costs another $0.29. Moving
+  all of them is no better for the lowest-paid than 75%.
 - **Past that point, staying put pays better.** Without the fair rule, drivers
   who move earn $12.90 and those who stay $12.69 when half of them move. At 75%
   it is $12.15 against $13.52. Sending the same tip to every idle driver would
