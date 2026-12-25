@@ -52,7 +52,8 @@ the matches and the predicted times come from the running services.*
    gave 5% of the simulated drivers a head start and tried to find them. Order
    counts did not show a 15 s head start in any of the three fleets. A log of the
    candidates and their predicted pickup times exposed all of these drivers
-   within 8 shifts and nobody else, as long as the log itself is honest.
+   within 8 shifts and nobody else, as long as the log itself is honest. The
+   service now writes that log.
    [Details](#can-favouritism-be-detected)
 
 These are results from one laptop, simulated drivers and New York taxi trips
@@ -332,8 +333,8 @@ three fleet sizes were picked to show the three regimes, not taken from data.
 
 ### Is it fair to drivers?
 
-The simulations in this section and the next one test ideas. None of this is in
-the service yet.
+This section tests ideas in a simulation. Neither of the two changes is in the
+service yet.
 
 [`tools/simulate_fairness.py`](tools/simulate_fairness.py) and
 [`tools/simulate_costs.py`](tools/simulate_costs.py) replay a longer shift,
@@ -426,6 +427,36 @@ brackets:
 This shows that the method works on one kind of favouritism in a simulation. It
 says nothing about any real platform. All head starts and the results for single
 shifts are in [`docs/audit.json`](docs/audit.json).
+
+#### Auditing the running service
+
+The matching service logs a `dispatch_decision` for every assigned ride: each
+driver it considered, with predicted pickup time, distance and what happened to
+them (`chosen`, `passed`, `taken` by another request first, or `other_ride` in
+the same batch). [`tools/audit_log.py`](tools/audit_log.py) applies the last two
+checks to that log. It also checks that every driver marked `taken` really got
+another ride at that time, and explains how a single driver did:
+
+```bash
+docker compose logs --no-log-prefix matching | python tools/audit_log.py --driver cab-12
+```
+
+To test it on the real service, I built a rigged copy that gives every 20th
+driver a secret 15 s head start, and ran the load tests against both. The rigged
+code is not in this repository.
+
+| Service | Load | Rides | Favoured drivers who were candidates | Found by the rule | Found by distance | Innocent drivers accused |
+|---|---|---:|---:|---:|---:|---:|
+| as it is | 100 rides/s, 1 min | 6,001 | none | 0 | 0 | 0 |
+| rigged | 100 rides/s, 1 min | 6,001 | 100 | 90 | 44 | 0 |
+| as it is | rush with batches | 1,934 | none | 0 | 0 | 0 |
+| rigged | rush with batches | 1,953 | 61 | 31 | 0 | 0 |
+
+The rule only catches a driver whose head start changed at least one ride. The
+rush gave each driver fewer than two rides on average, too few for the distance
+check. Writing the log did not slow the service down measurably: ride p95 was
+13.7 ms with it and 15.7 ms without, one run each. The reports are in
+[`docs/audit-live.md`](docs/audit-live.md).
 
 ### Load tests (k6)
 
@@ -611,9 +642,10 @@ for 5 seconds. Three changes fixed it:
   a new key.
 - **Rejections are not learnt from.** The ranking ignores how often a driver
   says no, and there is no penalty for it.
-- **The service cannot be audited yet.** It does not record the candidates of a
-  ride and their ETAs, which the [favouritism check](#can-favouritism-be-detected)
-  needs.
+- **The audit trusts the log.** The [check](#auditing-the-running-service) sees
+  only drivers and rides that were logged. A driver left out of the candidates
+  leaves no trace. The log goes to the container's output, so it is gone when the
+  container is removed.
 - **Idempotency is opt-in and per rider.** Clients that do not send
   `Idempotency-Key` can still double-book on a retry.
 - **Single-machine load test.** The load generator shares the CPU with the
@@ -706,10 +738,10 @@ cd services/eta && pip install -r requirements-dev.txt && pytest
 | Suite | What it proves |
 |---|---|
 | `internal/eta` | each failure mode maps to the right fallback reason; the timeout bounds latency; the caller's deadline wins; the breaker opens on a failure ratio, ignores sparse failures and closes after cooldown |
-| `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first; a single candidate is claimed before the model is asked, and the loser spends no model call; the batch assignment is optimal (checked against brute force) and forms only under scarcity; a rider who hangs up gets no driver |
+| `internal/matching` | ranks by ETA rather than distance; falls through to the next driver when the best one was claimed first; a single candidate is claimed before the model is asked, and the loser spends no model call; the batch assignment is optimal (checked against brute force) and forms only under scarcity; every decision is logged with all its candidates, and nobody faster is ever passed over; a rider who hangs up gets no driver |
 | `internal/store` (real Redis) | radius and ordering; offline drivers excluded; stale drivers skipped and evicted; 32 concurrent claims on one driver produce exactly one winner |
 | `integration` (real Redis, stub ETA) | full HTTP path; model ranking vs heuristic ranking; slow and down ETA; 60 concurrent riders on 20 drivers never share a driver; cancel and reject, their retries, and a cancel racing a rejection never leave a driver blocked; a batch uses every free driver exactly once, with the model up or down |
-| `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; greedy and batch assignment in the simulation; the fair rule, driving costs and the favouritism check; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
+| `services/eta/tests` | features; monotone ETAs, down to a driver 20 m away; the model selection rule; greedy and batch assignment in the simulation; the fair rule, driving costs and the favouritism check; the log audit finds a favoured driver, also in an altered log; rush hour slower than 4 am; timezone handling; 422 out of coverage; input validation; metrics exposed |
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs gofmt, vet
 and the Go tests with `-race` against a Redis service container, then pytest,
@@ -754,5 +786,5 @@ services/eta/        FastAPI app/, training/, model/ (artifact + metrics), tests
 deploy/              Prometheus scrape config, Grafana datasource + dashboard
 loadtest/            k6 scripts and recorded results
 demo/                map demo: static page, street graph, nginx proxy
-tools/               candidate probe, simulations (dispatch, fairness, costs, audit), street graph builder
+tools/               candidate probe, simulations (dispatch, fairness, costs, audit), log audit, street graph builder
 ```
