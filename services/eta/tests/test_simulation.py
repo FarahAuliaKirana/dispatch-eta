@@ -29,3 +29,16 @@ def test_driver_is_busy_until_the_trip_ends():
     # rider 0: 60 s. rider 1 waits 159 s for the driver (60 drive + 100 trip - 1), then 60 s
     assert r["cancel_pct"] == 0
     assert abs(r["mean_wait_s"] - (60 + 219) / 2) < 1.5
+
+
+def test_fair_rule_gives_the_next_ride_to_the_driver_who_earned_less():
+    p = np.array([40.75, -73.98])
+    trips = {"t": np.array([1800.0, 2000.0]), "pu": np.array([p, p]), "do": np.array([p, p]),
+             "dur": np.array([60.0, 60.0]), "fare": np.array([10.0, 10.0])}
+    drivers = np.array([p, p + [0.001, 0]])
+    eta = lambda pairs, t: 60 + 1e5 * np.abs(pairs[:, 0] - pairs[:, 2])  # the second driver is 100 s slower
+    run = lambda fair: simulate(trips, drivers, eta, lambda r, d: 1.0, "greedy", 1, fair=fair)
+    assert run(0)["pay"].tolist() == [20, 0]
+    assert run(5)["pay"].tolist() == [20, 0]  # 5 s per dollar, $10 apart: 50 s is not enough
+    assert run(20)["pay"].tolist() == [10, 10]
+    assert run(20)["mean_wait_s"] > run(0)["mean_wait_s"]
