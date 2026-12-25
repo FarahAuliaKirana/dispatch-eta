@@ -7,6 +7,9 @@ the shortest predicted pickup time, an **ETA model served from
 Python/FastAPI** makes the predictions, and Redis makes sure that no driver is
 given to two riders.
 
+**[Try the live demo](https://farahaulia-dispatch-eta.vercel.app)**: request a cab on the map and see why it
+was picked. The first visit can take a few seconds while the demo wakes up.
+
 ![Map demo: a cab on its way to the pickup, with the cabs it was compared to](docs/demo.jpg)
 
 *The [map demo](#map-demo). Cabs and other riders are simulated in the page;
